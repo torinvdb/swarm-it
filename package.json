@@ -1,8 +1,26 @@
 {
   "name": "swarm-it",
   "version": "0.1.0",
+  "mcpName": "io.github.torinvdb/swarm-it",
   "description": "Run a task with one agent or a sandboxed swarm, decided by the task, checked by blind review.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/torinvdb/swarm-it.git"
+  },
+  "homepage": "https://github.com/torinvdb/swarm-it#readme",
+  "bugs": "https://github.com/torinvdb/swarm-it/issues",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "agents",
+    "multi-agent",
+    "swarm",
+    "sandbox",
+    "claude-code",
+    "codex",
+    "cursor"
+  ],
   "type": "module",
   "bin": {
     "swarm-it": "dist/src/cli.js"
@@ -11,7 +29,8 @@
     "dist/src",
     "assets",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "server.json"
   ],
   "engines": {
     "node": ">=20"

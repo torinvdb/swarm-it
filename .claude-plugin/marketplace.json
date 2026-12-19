@@ -1,0 +1,13 @@
+{
+  "name": "swarm-it",
+  "owner": { "name": "torinvdb", "url": "https://github.com/torinvdb" },
+  "metadata": { "description": "swarm-it for Claude Code: MCP server and a skill for handing work to a sandboxed swarm." },
+  "plugins": [
+    {
+      "name": "swarm-it",
+      "source": "./plugin",
+      "description": "Hand a task to one agent or a sandboxed swarm, then merge the result back on a branch.",
+      "category": "development"
+    }
+  ]
+}

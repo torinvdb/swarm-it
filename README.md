@@ -2,7 +2,48 @@
 
 # swarm-it
 
-Give it a task. It turns the task into a checkable objective, decides between one agent and a swarm, runs the work in sandboxed copies, has blind reviewers check the result, and stops when the checks pass or the budget runs out.
+Hand a task to a swarm of sandboxed agents from the agent you already use. swarm-it decides whether the task should be split at all, runs each part in its own copy of your repo, checks the result with real commands and blind reviewers, and gives you back a branch to merge.
+
+Runs on your machine. No server, no account, no runtime dependencies. It works with any model: Anthropic, OpenAI, or a local Ollama or LM Studio.
+
+## Add to your agent
+
+| Agent | Command |
+| --- | --- |
+| Claude Code | `/plugin install swarm-it --marketplace torinvdb/swarm-it` |
+| Claude Code, MCP only | `claude mcp add swarm-it -- npx -y swarm-it mcp` |
+| Codex | `codex mcp add swarm-it -- npx -y swarm-it mcp` |
+| Cursor | Add the JSON below to `.cursor/mcp.json` |
+| Any other MCP client | Add the JSON below to its MCP config |
+
+```json
+{ "mcpServers": { "swarm-it": { "command": "npx", "args": ["-y", "swarm-it", "mcp"] } } }
+```
+
+The Claude Code plugin also adds a skill that tells Claude when to hand work to swarm-it. With the other commands, the agent learns this from the tool descriptions.
+
+Or paste this into your agent and let it do the setup:
+
+```text
+Add the swarm-it MCP server to yourself. It is the npm package "swarm-it", started with `npx -y swarm-it mcp` over stdio.
+Use your own command for adding an MCP server (for example `claude mcp add` or `codex mcp add`), or your MCP config file.
+Then call its swarm_runs tool to confirm it works, and tell me which model provider it will use.
+Docs: https://github.com/torinvdb/swarm-it#readme
+```
+
+swarm-it calls its own model, separate from your agent's. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or run Ollama or LM Studio. To try it with no model, set `SWARM_IT_PROVIDER=offline`.
+
+Then ask your agent something like "use swarm-it to add input validation to the three API handlers". What happens next:
+
+| Step | Tool |
+| --- | --- |
+| Turn the task into an objective with checks, and a plan | `swarm_plan` |
+| Run it in the background | `swarm_start` |
+| Follow it | `swarm_status` |
+| Get the patch, check results and open issues | `swarm_result` |
+| Commit it on a new branch, without touching your checkout | `swarm_apply` |
+
+## Use it from the terminal
 
 ```
 $ swarm-it run "make the failing tests in src/date pass"
@@ -18,7 +59,7 @@ Why:        Every subtask depends on the one before it. Sequential work does wor
 Start? [Y/n]
 ```
 
-## Install
+## Install the CLI
 
 Needs Node.js 20 or newer and git. Docker is needed to run commands and checks. Without Docker, agents can still read and edit files.
 
@@ -26,8 +67,8 @@ No runtime dependencies: the package is its own code plus Node's standard librar
 
 | Method | Command |
 | --- | --- |
-| npx from GitHub | `npx github:torinvdb/swarm-it doctor` |
-| Global install | `npm install -g github:torinvdb/swarm-it` |
+| npx | `npx -y swarm-it doctor` |
+| Global install | `npm install -g swarm-it` |
 | Docker | see [Run in Docker](#run-in-docker) |
 | From source | `git clone https://github.com/torinvdb/swarm-it && cd swarm-it && npm install && npm link` |
 
@@ -131,12 +172,7 @@ The task can also come from stdin: `cat task.md | swarm-it run - --yes`.
 
 ## Use from an agent harness
 
-swarm-it plugs into Claude Code, Codex, Cursor or any tool that can call MCP or run a command. The harness keeps control: it can delegate a whole task, hand over its own split, follow progress, and merge the result back on a branch.
-
-```sh
-claude mcp add swarm-it -- swarm-it mcp
-codex mcp add swarm-it -- swarm-it mcp
-```
+See [Add to your agent](#add-to-your-agent). Harnesses can also delegate their own split, follow runs and merge back from the CLI:
 
 | Step | MCP tool | CLI |
 | --- | --- | --- |

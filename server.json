@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.torinvdb/swarm-it",
+  "title": "swarm-it",
+  "description": "Hand a task to one agent or a sandboxed swarm. Get back a patch, checks and evidence.",
+  "repository": {
+    "url": "https://github.com/torinvdb/swarm-it",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "swarm-it",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "environmentVariables": [
+        { "name": "ANTHROPIC_API_KEY", "description": "Anthropic key. Or use OPENAI_API_KEY, a local Ollama or LM Studio, or SWARM_IT_PROVIDER=offline.", "isRequired": false, "isSecret": true, "format": "string" },
+        { "name": "SWARM_IT_PROVIDER", "description": "anthropic, openai, ollama, lmstudio or offline. Detected when unset.", "isRequired": false, "format": "string" }
+      ]
+    }
+  ]
+}
