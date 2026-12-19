@@ -39,7 +39,7 @@ export const DEFAULTS: Settings = {
   steps: 30,
   reviewers: 2,
   sandbox: "auto",
-  image: "node:22-bookworm-slim",
+  image: "node:22-trixie-slim",
   network: false,
   cpus: "2",
   memory: "2g",

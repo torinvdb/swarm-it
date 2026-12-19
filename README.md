@@ -200,7 +200,7 @@ Setup for each harness, the handoff format and the event list: [docs/harness.md]
 | `--steps` | 30 | Most tool calls per agent |
 | `--reviewers` | 2 | Blind reviewers, 0 to 3 |
 | `--sandbox` | auto | `auto`, `docker` or `none` |
-| `--image` | node:22-bookworm-slim | Sandbox image. Use one with your project's toolchain. |
+| `--image` | node:22-trixie-slim | Sandbox image. Use one with your project's toolchain. |
 | `--network` | off | Give sandboxed commands network access |
 | `--cpus`, `--memory` | 2, 2g | Sandbox limits per command |
 | `--command-timeout` | 300 | Seconds per sandboxed command |
@@ -249,21 +249,36 @@ Every command that ran is recorded in the run's `events.jsonl` with its exit cod
 
 ## Run in Docker
 
-The image is distroless (`gcr.io/distroless/nodejs22-debian12`): node, git, the Docker CLI and swarm-it. No shell, no package manager, no node_modules. To run sandboxed commands it needs the host Docker socket, and it needs to know the host path of your project so sandbox mounts point at the right folder.
+The image `ghcr.io/torinvdb/swarm-it` is distroless Debian 13 (node, git, the Docker CLI and swarm-it), runs as a nonroot user, and has no shell or package manager. It is built for amd64 and arm64. Each release image is scanned, signed and ships with an SBOM; see [Verify a release](#verify-a-release).
 
-```
-docker build -t swarm-it .
+To run sandboxed commands it needs the host Docker socket and the host path of your project, so sandbox mounts point at the right folder.
 
-docker run --rm -it \
+```sh
+docker run --rm -it --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD:/work" -e SWARM_IT_HOST_ROOT="$PWD" \
   -e ANTHROPIC_API_KEY \
-  swarm-it run "your task"
+  ghcr.io/torinvdb/swarm-it run "your task"
 ```
+
+`--user` makes files written to your folder yours. `--group-add` lets the nonroot user reach the Docker socket. On Docker Desktop (macOS, Windows) use `--group-add 0` and leave out `--user`. To build the image yourself: `docker build -t swarm-it .`
 
 Mounting the Docker socket gives the container control of the host Docker daemon. If you do not want that, leave the socket out and pass `--sandbox none`: agents can still edit files, but no commands or checks run.
 
 To reach Ollama on the host from the container, use `--provider ollama --base-url http://host.docker.internal:11434/v1` (on Linux add `--add-host host.docker.internal:host-gateway`).
+
+## Verify a release
+
+Every release is built by GitHub Actions from a signed tag, and only after tests, `npm audit` and an image scan pass with no fixable high or critical findings.
+
+| Artifact | Check |
+| --- | --- |
+| npm package | `npm audit signatures` in a project that depends on it. The package has npm provenance. |
+| npm tarball | `gh attestation verify swarm-it-<version>.tgz --repo torinvdb/swarm-it` |
+| Image signature | `cosign verify ghcr.io/torinvdb/swarm-it:<version> --certificate-identity-regexp '^https://github.com/torinvdb/swarm-it/.github/workflows/release.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com` |
+| Image provenance | `gh attestation verify oci://ghcr.io/torinvdb/swarm-it:<version> --repo torinvdb/swarm-it` |
+| SBOMs | CycloneDX files for the package and the image are attached to each [GitHub release](https://github.com/torinvdb/swarm-it/releases). |
 
 ## Run folder
 

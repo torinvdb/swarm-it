@@ -56,7 +56,7 @@ Budget and shape:
 
 Sandbox:
   --sandbox <mode>         auto, docker or none (default auto)
-  --image <name>           Sandbox image (default node:22-bookworm-slim)
+  --image <name>           Sandbox image (default node:22-trixie-slim)
   --network                Give agents network access (default off)
   --cpus <n>  --memory <size>  --command-timeout <seconds>
 
