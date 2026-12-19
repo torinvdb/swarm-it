@@ -9,7 +9,7 @@
   canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
   #controls { position:fixed; right:16px; bottom:16px; display:flex; gap:6px; opacity:.55; transition:opacity .2s; }
   #controls:hover { opacity:1; }
-  button, select, label.file { background:#04020ccc; color:#7fe9ff; border:1px solid #1d6b80; border-radius:4px; padding:5px 9px; font:inherit; font-size:11px; cursor:pointer; }
+  button, select, label.file { background:#04020ccc; color:#7fe9ff; border:1px solid #1d6b80; border-radius:4px; padding:5px 9px; font:inherit; font-size:13px; cursor:pointer; }
   label.file input { display:none; }
 </style>
 </head>
@@ -133,15 +133,15 @@ function background(time) {
 }
 
 /** A station: rounded square, one word on top, one technical line under it. */
-function station([x, y], title, detail, color, on, w = 128, h = 60) {
-  const a = 0.35 + 0.65 * on;
+function station([x, y], title, detail, color, on, w = 150, h = 66) {
+  const a = 0.5 + 0.5 * on;
   ctx.save(); ctx.globalAlpha = a;
   roundRect(x - w / 2, y - h / 2, w, h, 10);
   ctx.fillStyle = "rgba(4,2,12,0.9)"; ctx.fill();
   withGlow(color, 14 * on, () => { ctx.strokeStyle = color; ctx.lineWidth = 1.5 + on; roundRect(x - w / 2, y - h / 2, w, h, 10); ctx.stroke(); });
   ctx.restore();
-  text(title, x, y - 9, { size: 14, weight: 700, color, alpha: a, spacing: 2 });
-  if (detail) text(detail, x, y + 12, { size: 11, color: COL.text, alpha: 0.45 + 0.4 * on });
+  text(title, x, y - 10, { size: 17, weight: 700, color, alpha: a, spacing: 1 });
+  if (detail) text(detail, x, y + 14, { size: 14, color: COL.text, alpha: 0.7 + 0.3 * on });
 }
 
 /** A light trail along a route. Traversed part stays as a faint line; the last stretch glows; the head is a bright point. */
@@ -258,7 +258,6 @@ function frame(time) {
         ctx.setLineDash([4, 5]); ctx.strokeStyle = "rgba(46,230,255,0.45)"; ctx.lineWidth = 1;
         roundRect(WX - 95, y - 46, 190, 92, 8); ctx.stroke(); ctx.setLineDash([]);
         ctx.restore();
-        text("net:none  ro-root", WX - 85, y - 36, { size: 9, color: COL.cyan, align: "left", alpha: 0.55 * a * s });
         station([WX, y + 2], w.id.toUpperCase(), ok ? (w.files && w.files.length ? `${w.files.length} file${w.files.length > 1 ? "s" : ""} changed` : "read only") : w.status, col, (past ? 0.5 : s) * (0.6 + 0.4 * (pWork > 0 && pWork < 1 ? 0.5 + 0.5 * Math.sin(time * 5 + i) : 1)), 150, 54);
         // progress bar
         const bw = 120, pw = past ? 1 : clamp(pWork * (ok ? 1 : 0.6));
@@ -285,7 +284,7 @@ function frame(time) {
           ctx.save(); ctx.globalAlpha = 0.25 + 0.75 * pk;
           withGlow(col, 12 * pk, () => { ctx.fillStyle = pk > 0.01 ? col : "#1a2238"; roundRect(lx - 7, ly - 7, 14, 14, 3); ctx.fill(); });
           ctx.restore();
-          text(c.id, lx, ly - 16, { size: 9, color: COL.text, alpha: 0.5 });
+          text(c.id, lx, ly - 18, { size: 13, color: COL.text, alpha: 0.85 });
         });
       }
     }
@@ -335,20 +334,20 @@ function frame(time) {
 
   // header
   text("SWARM-IT", 40, 46, { size: 20, weight: 700, color: COL.cyan, align: "left", spacing: 6 });
-  text(RUN.ask ? (RUN.ask.length > 90 ? RUN.ask.slice(0, 87) + "..." : RUN.ask) : "", 40, 74, { size: 12, color: COL.text, align: "left", alpha: 0.55 });
+  text(RUN.ask ? (RUN.ask.length > 90 ? RUN.ask.slice(0, 87) + "..." : RUN.ask) : "", 40, 74, { size: 15, color: COL.text, align: "left", alpha: 0.85 });
 
   // caption: crossfades between stages
   const [head, detail] = captionFor(active, RUN);
   const ca = active.kind === "hold" ? 1 : fade(T, active.start, active.dur, 0.3, 0.25);
-  text(head.toUpperCase(), VW / 2, VH - 92, { size: 18, weight: 700, color: COL.magenta, alpha: ca, spacing: 4 });
-  text(detail, VW / 2, VH - 64, { size: 13, color: COL.text, alpha: 0.8 * ca });
+  text(head.toUpperCase(), VW / 2, VH - 92, { size: 22, weight: 700, color: COL.magenta, alpha: ca, spacing: 3 });
+  text(detail, VW / 2, VH - 60, { size: 16, color: COL.text, alpha: ca });
 
   // token meter, paced over the timeline
   const tok = RUN.tokens || { total: 0, budget: 1 };
   const used = tok.total * smooth(clamp(T / Math.max(1, TL.total - 2.5)));
   ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(40, VH - 40, 240, 2);
   withGlow(COL.cyan, 8, () => { ctx.fillStyle = COL.cyan; ctx.fillRect(40, VH - 40, 240 * clamp(used / (tok.budget || 1)), 2); });
-  text(`${fmtTok(Math.round(used))} / ${fmtTok(tok.budget || 0)} tokens`, 40, VH - 56, { size: 11, color: COL.text, align: "left", alpha: 0.55 });
+  text(`${fmtTok(Math.round(used))} / ${fmtTok(tok.budget || 0)} tokens`, 40, VH - 56, { size: 14, color: COL.text, align: "left", alpha: 0.85 });
 }
 
 // ---------- loop and controls ----------

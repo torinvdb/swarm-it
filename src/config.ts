@@ -1,3 +1,4 @@
+import type { CommandToolDef, McpServerDef } from "./extensions.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SwarmError } from "./errors.js";
@@ -29,6 +30,16 @@ export interface Settings {
   memory: string;
   commandTimeout: number;
   runsDir: string;
+  /** Shell tools agents can call, run in the sandbox. */
+  tools?: Record<string, CommandToolDef>;
+  /** MCP servers whose listed tools agents can call. They run on the host. */
+  mcpServers?: Record<string, McpServerDef>;
+  /** Candidates per write subtask; the one that passes the most checks wins. */
+  attempts: number;
+  /** Start the MCP servers in mcpServers. Off by default: they run on the host, outside the sandbox. */
+  mcp: boolean;
+  /** OTLP/HTTP endpoint for traces, for example http://localhost:4318. */
+  otlp?: string;
 }
 
 export const DEFAULTS: Settings = {
@@ -45,6 +56,8 @@ export const DEFAULTS: Settings = {
   memory: "2g",
   commandTimeout: 300,
   runsDir: ".swarm-it",
+  attempts: 1,
+  mcp: false,
 };
 
 const PROVIDERS: ProviderName[] = ["anthropic", "openai", "ollama", "lmstudio", "offline"];
@@ -67,6 +80,8 @@ export function loadSettings(flags: Partial<Settings>, cwd = process.cwd(), env 
     reviewBaseUrl: env.SWARM_IT_REVIEW_BASE_URL,
     image: env.SWARM_IT_IMAGE,
     sandbox: env.SWARM_IT_SANDBOX as SandboxName | undefined,
+    mcp: env.SWARM_IT_MCP === "1" ? true : undefined,
+    otlp: env.SWARM_IT_OTLP ?? env.OTEL_EXPORTER_OTLP_ENDPOINT,
   });
   const settings: Settings = { ...DEFAULTS, ...file, ...fromEnv, ...stripUndefined(flags) };
   validate(settings);
@@ -105,6 +120,7 @@ function validate(s: Settings): void {
     ["rounds", s.rounds],
     ["steps", s.steps],
     ["command-timeout", s.commandTimeout],
+    ["attempts", s.attempts],
   ];
   for (const [name, value] of positive) {
     if (!Number.isInteger(value) || value < 1) {

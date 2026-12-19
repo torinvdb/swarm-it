@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "swarm-it": {
+      "command": "node",
+      "args": ["scripts/swarm-it.mjs", "mcp"]
+    }
+  }
+}

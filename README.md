@@ -6,7 +6,26 @@ Hand a task to a swarm of sandboxed agents from the agent you already use. swarm
 
 Runs on your machine. No server, no account, no runtime dependencies. It works with any model: Anthropic, OpenAI, or a local Ollama or LM Studio.
 
+## Clone and go
+
+```bash
+git clone https://github.com/torinvdb/swarm-it && cd swarm-it
+node scripts/swarm-it.mjs doctor
+```
+
+Nothing else to install. The launcher builds on first use. Open the folder in your agent and it is ready:
+
+| Agent | What it finds |
+| --- | --- |
+| Claude Code | The `swarm-it` skill in `.claude/skills/` and the MCP server in `.mcp.json` (approve it when asked) |
+| Cursor | The MCP server in `.cursor/mcp.json` |
+| Codex and others | `AGENTS.md`, with the commands to run |
+
+Then ask: "use swarm-it to add input validation to the handlers in ~/code/my-app".
+
 ## Add to your agent
+
+To use swarm-it from any folder without a clone:
 
 | Agent | Command |
 | --- | --- |
@@ -199,6 +218,9 @@ Setup for each harness, the handoff format and the event list: [docs/harness.md]
 | `--rounds` | 3 | Most rounds, including fix rounds |
 | `--steps` | 30 | Most tool calls per agent |
 | `--reviewers` | 2 | Blind reviewers, 0 to 3 |
+| `--attempts` | 1 | Candidates per write subtask. The one that passes the most checks is kept |
+| `--mcp` | off | Start the MCP servers in `.swarm-it.json`. They run on the host |
+| `--otlp` | | OpenTelemetry collector URL for traces, e.g. `http://localhost:4318` |
 | `--sandbox` | auto | `auto`, `docker` or `none` |
 | `--image` | node:22-trixie-slim | Sandbox image. Use one with your project's toolchain. |
 | `--network` | off | Give sandboxed commands network access |
@@ -225,7 +247,29 @@ Defaults can be set in `.swarm-it.json` in the folder you run from, using the ca
 }
 ```
 
-Environment variables: `SWARM_IT_PROVIDER`, `SWARM_IT_MODEL`, `SWARM_IT_BASE_URL`, `SWARM_IT_API_KEY`, `SWARM_IT_REVIEW_PROVIDER`, `SWARM_IT_REVIEW_MODEL`, `SWARM_IT_REVIEW_BASE_URL`, `SWARM_IT_IMAGE`, `SWARM_IT_SANDBOX`. Flags beat environment, environment beats the config file.
+Environment variables: `SWARM_IT_PROVIDER`, `SWARM_IT_MODEL`, `SWARM_IT_BASE_URL`, `SWARM_IT_API_KEY`, `SWARM_IT_REVIEW_PROVIDER`, `SWARM_IT_REVIEW_MODEL`, `SWARM_IT_REVIEW_BASE_URL`, `SWARM_IT_IMAGE`, `SWARM_IT_SANDBOX`, `SWARM_IT_MCP=1`, `SWARM_IT_OTLP` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). Flags beat environment, environment beats the config file.
+
+## Extend it
+
+| Add | How |
+| --- | --- |
+| Agent roles | A Markdown file per role in `.swarm-it/roles/`: instructions, a tool allowlist, an optional model. The planner assigns them. `kind: reviewer` adds a review lens |
+| Your own tools | `"tools"` in `.swarm-it.json`: a fixed shell command agents can call, run in the sandbox |
+| MCP tools | `"mcpServers"` in `.swarm-it.json` with the tools agents may call. Starts only with `--mcp` |
+| Best of N | `--attempts 3` |
+| Traces | `--otlp <url>`: one OpenTelemetry trace per run, gen_ai attributes |
+| Library | `import { runSwarm } from "swarm-it"`, with your own provider, sandbox and tools |
+
+```markdown
+<!-- .swarm-it/roles/tester.md -->
+---
+description: Writes a failing test, then the fix
+tools: [read, search, write, edit, run]
+---
+Write a failing test first. Change the code until it passes. Never edit a test to make it pass.
+```
+
+Details: [docs/extending.md](docs/extending.md). How this compares to openai/swarm, swarms and agency-swarm: [docs/comparison.md](docs/comparison.md).
 
 ## Sandbox
 
@@ -246,6 +290,8 @@ File tools (list, read, search, write, edit) run in the swarm-it process against
 `--network` is all or nothing. Per-host allow lists are not supported yet.
 
 Every command that ran is recorded in the run's `events.jsonl` with its exit code.
+
+Command tools from `.swarm-it.json` run in this same sandbox. MCP servers do not: they run on the host with your environment, which is why they need `--mcp`.
 
 ## Run in Docker
 
@@ -334,6 +380,7 @@ Errors always say how to fix them. With `--json` they are printed to stdout:
 - With network off, commands such as `npm install` fail unless dependencies are already in the copied folder. `node_modules` is not copied. Use `--network` or an image with dependencies baked in.
 - Reviewers judge from the diff and check output. They cannot run code themselves.
 - Token budgets are checked between model calls, so a run can go over by up to one call.
+- `--attempts` multiplies the tokens of each write subtask by the number of attempts.
 
 ## Development
 

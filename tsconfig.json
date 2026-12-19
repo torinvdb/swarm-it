@@ -9,7 +9,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "declaration": false,
+    "declaration": true,
     "sourceMap": false,
     "skipLibCheck": true,
     "esModuleInterop": true,
