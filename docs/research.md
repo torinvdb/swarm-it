@@ -21,10 +21,12 @@ Sources read in December 2026. Numbers are quoted from each source. Where a sour
 | Default to one agent. Fan out only on independent subtasks. | Google (sequential tasks lose 39 to 70%), Tran and Kiela, Fu et al. |
 | Code decides swarm or not, not the model. | Anthropic (agents spawned 50 subagents for simple queries) |
 | Width capped by budget (tokens / 60,000) and by `--workers`. | Anthropic (about 15 times the tokens; tokens explain most variance) |
-| Measured width from the project's own runs overrides the rule. | No published rule transfers to every task; measure locally. |
+| Past runs in this project are shown as advice and never change the route. | A few runs on different tasks measure nothing. Claims come only from the paired evaluation ([evaluation.md](evaluation.md)). |
 | Writers with overlapping scopes never run in parallel. | Cognition (parallel writers conflict) |
 | One coordinator merges, checks and reviews; workers never talk to each other. | Google (centralized coordination limits error amplification) |
 | Objective with explicit end state and checks before work starts; checks rerun every round. | Cemri et al. (task specification and verification failures; objective check +15.6%) |
 | Blind review with no worker reasoning; optional different review model. | Cognition (review works best without shared context), Chen et al. |
 | Stop rule: end state met, or budget gone. | Cemri et al. (agents unaware of termination conditions) |
+| "Met" needs every required check executed and passed; review alone is "reviewed". Failed workers' changes are set aside until a fix subtask replaces them. | Cemri et al. (incomplete and incorrect verification are among the most common failures) |
+| Budget is reserved per call and shared, with a reserve for review. | Anthropic (token use dominates cost); Fu et al. (gains often come with several times the tokens) |
 | Evidence ledger tags every claim as measured, estimated or guessed. | Shared contract across these tools. |

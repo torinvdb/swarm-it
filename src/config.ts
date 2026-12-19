@@ -2,6 +2,7 @@ import type { CommandToolDef, McpServerDef } from "./extensions.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SwarmError } from "./errors.js";
+import * as log from "./log.js";
 import { AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from "./providers/anthropic.js";
 import { OfflineProvider } from "./providers/offline.js";
 import { listModels, OpenAICompatibleProvider } from "./providers/openai.js";
@@ -9,6 +10,8 @@ import type { Provider } from "./providers/types.js";
 
 export type ProviderName = "anthropic" | "openai" | "ollama" | "lmstudio" | "offline";
 export type SandboxName = "auto" | "docker" | "none";
+/** single: one agent and the checks. verify: one agent plus a fresh reviewer. auto: the task decides. */
+export type ModeName = "auto" | "single" | "verify";
 
 export interface Settings {
   provider?: ProviderName;
@@ -40,6 +43,13 @@ export interface Settings {
   mcp: boolean;
   /** OTLP/HTTP endpoint for traces, for example http://localhost:4318. */
   otlp?: string;
+  mode: ModeName;
+  /** Only loopback model servers. No remote targets, pulls, telemetry, host tools or agent network. */
+  localOnly: boolean;
+  /** Paths workers may never change, on top of .swarm-it.json, .swarm-it/ and files named in checks. */
+  protect: string[];
+  /** MCP tools allowed to make changes outside the run, as server/tool. Only from flags or environment. */
+  allowEffects: string[];
 }
 
 export const DEFAULTS: Settings = {
@@ -58,7 +68,17 @@ export const DEFAULTS: Settings = {
   runsDir: ".swarm-it",
   attempts: 1,
   mcp: false,
+  mode: "auto",
+  localOnly: false,
+  protect: [],
+  allowEffects: [],
 };
+
+/**
+ * Settings a project file may not set. A cloned repo can ask for MCP servers or agent network, but only
+ * the person running swarm-it can turn them on, with a flag or an environment variable.
+ */
+export const AUTHORITY_KEYS = ["mcp", "network", "allowEffects", "otlp"] as const;
 
 const PROVIDERS: ProviderName[] = ["anthropic", "openai", "ollama", "lmstudio", "offline"];
 const LOCAL_BASE_URLS: Partial<Record<ProviderName, string>> = {
@@ -82,19 +102,22 @@ export function loadSettings(flags: Partial<Settings>, cwd = process.cwd(), env 
     sandbox: env.SWARM_IT_SANDBOX as SandboxName | undefined,
     mcp: env.SWARM_IT_MCP === "1" ? true : undefined,
     otlp: env.SWARM_IT_OTLP ?? env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    mode: env.SWARM_IT_MODE as ModeName | undefined,
+    localOnly: env.SWARM_IT_LOCAL_ONLY === "1" ? true : undefined,
+    allowEffects: env.SWARM_IT_ALLOW_EFFECTS ? env.SWARM_IT_ALLOW_EFFECTS.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
   });
   const settings: Settings = { ...DEFAULTS, ...file, ...fromEnv, ...stripUndefined(flags) };
   validate(settings);
   return settings;
 }
 
-function readConfigFile(cwd: string): Partial<Settings> {
+export function readConfigFile(cwd: string): Partial<Settings> {
   const path = join(cwd, CONFIG_FILE);
   if (!existsSync(path)) return {};
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
-    return parsed as Partial<Settings>;
   } catch (err) {
     throw new SwarmError(
       "config",
@@ -102,6 +125,12 @@ function readConfigFile(cwd: string): Partial<Settings> {
       `Fix or delete ${path}.`,
     );
   }
+  const file = { ...(parsed as Record<string, unknown>) };
+  const ignored = AUTHORITY_KEYS.filter((k) => k in file);
+  for (const k of ignored) delete file[k];
+  for (const k of ["runsDir", "grant"]) delete file[k];
+  if (ignored.length) log.warn(`${CONFIG_FILE} sets ${ignored.join(", ")}; ignored. Only flags or environment variables can grant those.`);
+  return file as Partial<Settings>;
 }
 
 function validate(s: Settings): void {
@@ -127,6 +156,15 @@ function validate(s: Settings): void {
       throw new SwarmError("usage", `--${name} must be a whole number above 0.`, `Pass --${name} 1 or more.`);
     }
   }
+  if (!["auto", "single", "verify"].includes(s.mode)) {
+    throw new SwarmError("usage", `Unknown mode "${s.mode}".`, "Use single, verify or auto.");
+  }
+  if (!Array.isArray(s.protect) || !Array.isArray(s.allowEffects)) {
+    throw new SwarmError("config", "protect and allowEffects must be lists of strings.", 'Example: "protect": ["test/**"]');
+  }
+  for (const e of s.allowEffects) {
+    if (!/^[a-z][a-z0-9_-]*\/(\*|[A-Za-z0-9_.-]+)$/.test(e)) throw new SwarmError("usage", `--allow-effect "${e}" is not server/tool.`, "Pass --allow-effect github/create_issue.");
+  }
   if (!Number.isInteger(s.reviewers) || s.reviewers < 0 || s.reviewers > 3) {
     throw new SwarmError("usage", "--reviewers must be 0, 1, 2 or 3.", "Pass --reviewers 2 for blind review with a tiebreak.");
   }
@@ -143,10 +181,11 @@ export interface ProviderChoice {
 }
 
 export async function resolveProvider(
-  s: { provider?: ProviderName; model?: string; baseUrl?: string },
+  s: { provider?: ProviderName; model?: string; baseUrl?: string; localOnly?: boolean },
   env = process.env,
 ): Promise<ProviderChoice> {
-  const name = s.provider ?? (await detectProvider(env));
+  const name = s.provider ?? (await detectProvider(env, s.localOnly));
+  const noRedirects = Boolean(s.localOnly);
   switch (name) {
     case "offline":
       return { provider: new OfflineProvider(), source: s.provider ? "set" : "detected" };
@@ -166,7 +205,7 @@ export async function resolveProvider(
         );
       }
       return {
-        provider: new OpenAICompatibleProvider({ model: s.model, baseUrl, apiKey }),
+        provider: new OpenAICompatibleProvider({ model: s.model, baseUrl, apiKey, noRedirects }),
         source: s.provider ? "set" : "detected OPENAI_API_KEY",
       };
     }
@@ -176,7 +215,7 @@ export async function resolveProvider(
       const apiKey = env.SWARM_IT_API_KEY;
       let model = s.model;
       if (!model) {
-        const models = await listModels(baseUrl, apiKey);
+        const models = await listModels(baseUrl, apiKey, undefined, noRedirects);
         if (models.length === 0) {
           throw new SwarmError(
             "config",
@@ -187,18 +226,36 @@ export async function resolveProvider(
         model = models[0];
       }
       return {
-        provider: new OpenAICompatibleProvider({ model, baseUrl, apiKey }),
+        provider: new OpenAICompatibleProvider({ model, baseUrl, apiKey, noRedirects }),
         source: s.provider ? "set" : `detected ${name} at ${baseUrl}`,
       };
     }
   }
 }
 
-async function detectProvider(env: NodeJS.ProcessEnv): Promise<ProviderName> {
+/** Provider picked from the environment alone, with no network. Undefined means a local server probe is needed. */
+export function passiveProvider(env: NodeJS.ProcessEnv, localOnly = false): ProviderName | undefined {
+  if (localOnly) return undefined;
+  if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE) return "anthropic";
+  if (env.HOME && existsSync(join(env.HOME, ".config", "anthropic"))) return "anthropic";
+  if (env.OPENAI_API_KEY) return "openai";
+  return undefined;
+}
+
+export const LOCAL_SERVERS = LOCAL_BASE_URLS;
+
+async function detectProvider(env: NodeJS.ProcessEnv, localOnly = false): Promise<ProviderName> {
+  const passive = passiveProvider(env, localOnly);
+  if (passive) return passive;
+  if (localOnly) return probeLocal();
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE) return "anthropic";
   // Profile written by `ant auth login`; the provider gets a token from the ant CLI.
   if (env.HOME && existsSync(join(env.HOME, ".config", "anthropic"))) return "anthropic";
   if (env.OPENAI_API_KEY) return "openai";
+  return probeLocal();
+}
+
+async function probeLocal(): Promise<ProviderName> {
   for (const name of ["ollama", "lmstudio"] as const) {
     try {
       await listModels(LOCAL_BASE_URLS[name] as string, undefined, 1000);

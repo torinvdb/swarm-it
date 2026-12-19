@@ -9,12 +9,19 @@ export interface ExecResult {
   timedOut: boolean;
 }
 
+export interface ExecOptions {
+  /** Mount /work read-only and give the command a writable /scratch instead. For read subtasks. */
+  readOnly?: boolean;
+  /** Kills the container when the run's deadline passes or it is cancelled. */
+  signal?: AbortSignal;
+}
+
 export interface Sandbox {
-  readonly kind: "docker" | "none";
+  readonly kind: "docker" | "none" | "simulated";
   readonly canExec: boolean;
   describe(): string;
   /** Run a shell command with `dir` mounted at /work. Never runs on the host. */
-  exec(dir: string, command: string, timeoutSec: number): Promise<ExecResult>;
+  exec(dir: string, command: string, timeoutSec: number, opts?: ExecOptions): Promise<ExecResult>;
 }
 
 export interface DockerOptions {
@@ -22,6 +29,8 @@ export interface DockerOptions {
   network: boolean;
   cpus: string;
   memory: string;
+  /** Pull the image when it is missing. Off for local-only runs: the image must already be there. */
+  pull?: boolean;
 }
 
 export class DockerSandbox implements Sandbox {
@@ -40,7 +49,7 @@ export class DockerSandbox implements Sandbox {
   }
 
   /** Arguments for `docker run`. Exported for tests and for `inspect`. */
-  runArgs(dir: string, command: string, name: string): string[] {
+  runArgs(dir: string, command: string, name: string, opts: ExecOptions = {}): string[] {
     const args = [
       "run",
       "--rm",
@@ -67,7 +76,8 @@ export class DockerSandbox implements Sandbox {
       "--env",
       "CI=1",
       "-v",
-      `${hostPath(dir)}:/work`,
+      `${hostPath(dir)}:/work${opts.readOnly ? ":ro" : ""}`,
+      ...(opts.readOnly ? ["--tmpfs", "/scratch:rw,exec,size=512m", "--env", "SCRATCH=/scratch"] : []),
       "-w",
       "/work",
     ];
@@ -78,10 +88,11 @@ export class DockerSandbox implements Sandbox {
     return args;
   }
 
-  async exec(dir: string, command: string, timeoutSec: number): Promise<ExecResult> {
+  async exec(dir: string, command: string, timeoutSec: number, opts: ExecOptions = {}): Promise<ExecResult> {
     const name = `swarm-it-${randomBytes(4).toString("hex")}`;
-    const res = await runProcess("docker", this.runArgs(dir, command, name), {
+    const res = await runProcess("docker", this.runArgs(dir, command, name, opts), {
       timeoutMs: timeoutSec * 1000,
+      signal: opts.signal,
       onTimeout: () => void runProcess("docker", ["kill", name]),
     });
     const output = (res.stdout + (res.stderr ? `\n${res.stderr}` : "")).trim();
@@ -91,6 +102,9 @@ export class DockerSandbox implements Sandbox {
   async ensureImage(): Promise<void> {
     const found = await runProcess("docker", ["image", "inspect", this.opts.image], { timeoutMs: 15_000 });
     if (found.code === 0) return;
+    if (this.opts.pull === false) {
+      throw new SwarmError("sandbox", `Sandbox image ${this.opts.image} is not on this machine and pulls are off.`, `Pull it first with \`docker pull ${this.opts.image}\`, or pass --image with one you have.`);
+    }
     log.step("sandbox", `pulling ${this.opts.image}`);
     const pulled = await runProcess("docker", ["pull", this.opts.image], { timeoutMs: 600_000 });
     if (pulled.code !== 0) {

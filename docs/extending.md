@@ -73,10 +73,23 @@ An agent calls `{"tool": "grep_todo", "word": "auth"}`. The command is fixed. Ar
 
 - `tools` is required. List each tool agents may call, or `["*"]` for all. A listed tool the server does not have is an error.
 - Agents call `{"tool": "mcp__github__search_issues", "args": {"q": "..."}}`.
-- MCP servers run on the host, outside the sandbox, with your environment. So they only start when you pass `--mcp` (or set `SWARM_IT_MCP=1`). Without it, swarm-it warns and runs without them.
+- MCP servers run on the host, outside the sandbox. So they only start when you pass `--mcp` (or set `SWARM_IT_MCP=1`); `.swarm-it.json` cannot turn this on. Without it, swarm-it warns and runs without them.
+- They start in the folder you ran swarm-it from, with only `PATH`, `HOME`, locale and temp variables plus the `env` listed for them. Your other environment variables, including API keys, are not passed on.
+- Only tools the server marks read-only (`readOnlyHint`) are offered to agents. A tool that changes things needs `--allow-effect github/create_issue` (or `github/*`) as well. The flag cannot come from `.swarm-it.json`.
+- Each allowed call that changes something is written to the run's `effects.jsonl` before it is sent, with a hash of its input, and again with its outcome. The same call with the same input is never sent twice, in a run or a resumed run. If a call times out after it was sent, its outcome is unknown, and `resume` refuses until you check it by hand.
 - Works with servers on protocol 2026-07-28 (stateless `server/discover`) and older ones (`initialize`).
 
 Keep secrets out of a committed `.swarm-it.json`. Put the server in a wrapper script that reads them from your environment.
+
+## Protected paths
+
+Workers can never change `.swarm-it.json`, anything in `.swarm-it/`, the files the checks run (for example `test/api.test.ts` when a check is `node --test test/api.test.ts`), or paths you list:
+
+```sh
+swarm-it run "..." --protect "migrations/**" --protect package-lock.json
+```
+
+`protect` can also go in `.swarm-it.json`. A worker's changes to a protected path, or outside its subtask's scope, are dropped when its patch is collected, even if a command in the sandbox made them. The run lists them as `excluded`.
 
 ## Best of N
 

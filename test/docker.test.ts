@@ -7,6 +7,8 @@ import { DockerSandbox, dockerAvailable } from "../src/sandbox.js";
 import { tempDir } from "./helpers.js";
 
 const docker = await dockerAvailable();
+// The Docker CI lane sets SWARM_IT_REQUIRE_DOCKER=1, so a missing daemon fails there instead of skipping.
+if (!docker.ok && process.env.SWARM_IT_REQUIRE_DOCKER === "1") throw new Error(`SWARM_IT_REQUIRE_DOCKER=1 but Docker is not available: ${docker.detail}`);
 const skip = docker.ok ? false : `docker not available: ${docker.detail}`;
 
 test("docker run arguments isolate the worker", () => {

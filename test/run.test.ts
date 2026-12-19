@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { applyRun } from "../src/apply.js";
 import { ScriptedProvider } from "../src/providers/offline.js";
 import { runSwarm } from "../src/run.js";
-import { openRun } from "../src/runlog.js";
+import { openRunExact } from "../src/runlog.js";
 import { readStats } from "../src/stats.js";
 import { FakeSandbox, settings, subtaskOf, swarmResponder, tempDir, writeTree } from "./helpers.js";
 
@@ -34,7 +34,12 @@ test("independent writers run as a swarm, merge, pass checks and apply", async (
   // Workers never see each other's transcripts; reviewers never see transcripts at all.
   for (const call of provider.calls.filter((c) => c.role === "reviewer")) assert.doesNotMatch(call.messages[0].content, /RESULT:/);
 
-  const applied = await applyRun(openRun(runs, "latest"));
+  await assert.rejects(applyRun(openRunExact(runs, report.run, "apply")), /where to deliver/);
+  assert.throws(() => openRunExact(runs, "latest", "apply"), /full run id/);
+  const checked = await applyRun(openRunExact(runs, report.run, "apply"), { workingTree: true, check: true });
+  assert.equal(checked.mode, "check");
+  assert.equal(existsSync(join(project, "src/b.ts")), false, "check must not change files");
+  const applied = await applyRun(openRunExact(runs, report.run, "apply"), { workingTree: true });
   assert.equal(applied.mode, "working-tree");
   assert.deepEqual(applied.files, ["docs/a.md", "src/b.ts"]);
   assert.equal(readFileSync(join(project, "src/b.ts"), "utf8"), "export const b = 2;\n");

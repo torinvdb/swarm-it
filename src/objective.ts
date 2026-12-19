@@ -31,12 +31,18 @@ export function parseObjective(value: unknown, budget: Budget): Objective {
   const checks: Check[] = arr(o.checks, "checks").map((raw, i) => {
     const c = obj(raw, `checks[${i}]`);
     const command = optStr(c.command, `checks[${i}].command`)?.trim();
+    const id = optStr(c.id, `checks[${i}].id`) || `c${i + 1}`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(id)) throw new SwarmError("provider_output", `Check id "${id}" is not a short identifier.`, "Use letters, digits, - and _.");
     return {
-      id: optStr(c.id, `checks[${i}].id`) || `c${i + 1}`,
+      id,
       description: str(c.description, `checks[${i}].description`),
       ...(command ? { command } : {}),
+      ...(c.required === false ? { required: false } : {}),
     };
   });
+  if (new Set(checks.map((c) => c.id.toLowerCase())).size !== checks.length) {
+    throw new SwarmError("provider_output", "Two checks share an id.", "Give every check its own id.");
+  }
   if (checks.length === 0) {
     throw new SwarmError("provider_output", "The objective has no checks, so it is not measurable.", "Retry, or write the objective yourself and pass it with --objective.");
   }
@@ -71,7 +77,7 @@ export function renderObjective(o: Objective): string {
     `Goal:       ${o.goal}`,
     `End state:  ${o.endState}`,
     "Checks:",
-    ...o.checks.map((c) => `  ${c.id}  ${c.description}${c.command ? `\n      $ ${c.command}` : "  (reviewed, no command)"}`),
+    ...o.checks.map((c) => `  ${c.id}  ${c.description}${c.command ? `\n      $ ${c.command}${c.required === false ? "  (optional)" : "  (required)"}` : "  (reviewed only, cannot verify)"}`),
   ];
   if (o.assumptions.length) lines.push("Assumptions:", ...o.assumptions.map((a) => `  - ${a}`));
   if (o.outOfScope.length) lines.push("Out of scope:", ...o.outOfScope.map((a) => `  - ${a}`));

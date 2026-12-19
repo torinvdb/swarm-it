@@ -1,6 +1,6 @@
 import { SwarmError } from "../errors.js";
 import { runProcess } from "../proc.js";
-import type { Completion, CompletionRequest, Provider } from "./types.js";
+import { attemptSignal, sleep, type Completion, type CompletionRequest, type Provider } from "./types.js";
 
 /**
  * Anthropic Messages API over fetch. No SDK, so swarm-it has no runtime dependencies.
@@ -46,7 +46,7 @@ export class AnthropicProvider implements Provider {
       messages: req.messages,
       ...(fallback ? { fallbacks: "default" } : {}),
     };
-    const message = (await this.request("POST", "/v1/messages", body, fallback ? ["server-side-fallback-2026-07-01"] : [])) as MessageResponse;
+    const message = (await this.request("POST", "/v1/messages", body, fallback ? ["server-side-fallback-2026-07-01"] : [], req)) as MessageResponse;
     if (message.stop_reason === "refusal") {
       throw new SwarmError("provider", `The model declined the ${req.role} request.`, "Rephrase the task, or pick another model with --model.");
     }
@@ -59,7 +59,8 @@ export class AnthropicProvider implements Provider {
     return `model ${model.id} available`;
   }
 
-  private async request(method: string, path: string, body?: unknown, betas: string[] = []): Promise<unknown> {
+  private async request(method: string, path: string, body?: unknown, betas: string[] = [], req?: Pick<CompletionRequest, "signal" | "onAttempt">): Promise<unknown> {
+    const signal = req?.signal;
     const auth = await this.credentials();
     const headers: Record<string, string> = {
       "anthropic-version": API_VERSION,
@@ -68,21 +69,27 @@ export class AnthropicProvider implements Provider {
     };
     if (betas.length) headers["anthropic-beta"] = betas.join(",");
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw signal.reason;
+      const started = Date.now();
       let res: Response;
       try {
-        res = await fetch(this.baseUrl + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(600_000) });
+        res = await fetch(this.baseUrl + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: attemptSignal(signal, 600_000) });
       } catch (err) {
+        req?.onAttempt?.({ error: (err as Error).message, ms: Date.now() - started });
+        if (signal?.aborted) throw signal.reason;
         if (attempt < MAX_RETRIES) {
-          await sleep(backoff(attempt));
+          await sleep(backoff(attempt), signal);
           continue;
         }
         throw new SwarmError("provider", `Could not reach the Anthropic API at ${this.baseUrl}: ${(err as Error).message}`, "Check your network or proxy settings.");
       }
+      req?.onAttempt?.({ status: res.status, ms: Date.now() - started });
       if (res.ok) return res.json();
       const retryable = res.status === 429 || res.status === 408 || res.status === 409 || res.status >= 500;
       if (retryable && attempt < MAX_RETRIES) {
         const after = Number(res.headers.get("retry-after"));
-        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 60_000) : backoff(attempt));
+        await res.body?.cancel().catch(() => undefined);
+        await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 60_000) : backoff(attempt), signal);
         continue;
       }
       throw mapError(res.status, await res.text().catch(() => ""));
@@ -119,6 +126,3 @@ function backoff(attempt: number): number {
   return 1000 * 2 ** attempt + Math.floor(Math.random() * 500);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}

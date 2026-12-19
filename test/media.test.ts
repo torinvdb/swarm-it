@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { decide, hero, pipeline, sandbox } from "../scripts/media.js";
+import { decide, hero, labelled, LABELS, pipeline, sandbox, still } from "../scripts/media.js";
 import { RunLog } from "../src/runlog.js";
 import { writeReplay } from "../src/viz.js";
 import { tempDir } from "./helpers.js";
@@ -14,6 +14,20 @@ test("diagrams are deterministic, animated, and free of scripts", () => {
     assert.match(a, /<animate/);
     assert.doesNotMatch(a, /<script|href="http|NaN|undefined/);
     assert.equal((a.match(/<svg/g) ?? []).length, 1);
+  }
+});
+
+test("diagrams are labelled for screen readers and have a still version for reduced motion", () => {
+  for (const name of Object.keys(LABELS)) {
+    const full = labelled(name);
+    assert.match(full, new RegExp(`^<svg role="img" aria-labelledby="${name}-title"`));
+    assert.match(full, new RegExp(`<title id="${name}-title">[^<]{20,}</title>`));
+    const frozen = still(full);
+    assert.doesNotMatch(frozen, /<animate/);
+    assert.doesNotMatch(frozen, /NaN|undefined/);
+    assert.match(frozen, /<\/svg>\s*$/);
+    // No speed or endorsement claims in the pictures.
+    assert.doesNotMatch(full, /faster|cheaper|\d+x\b|endorsed|official/i);
   }
 });
 

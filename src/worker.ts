@@ -1,14 +1,14 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractJson } from "./json.js";
-import { BudgetExhausted, callModel, type Meter } from "./meter.js";
+import { BudgetExhausted, Cancelled, callModel, type Meter } from "./meter.js";
 import { workerSystem } from "./prompts.js";
 import type { ChatMessage, Provider } from "./providers/types.js";
 import type { RunLog } from "./runlog.js";
 import type { Sandbox } from "./sandbox.js";
 import { clip, runTool, ToolError, type Action } from "./tools.js";
 import type { Objective, Subtask, WorkerResult } from "./types.js";
-import { collectPatch } from "./workspace.js";
+import { collectPatch, inScope } from "./workspace.js";
 import { SwarmError } from "./errors.js";
 import { allowedTools, type AgentTool, type RoleDef } from "./extensions.js";
 
@@ -30,6 +30,8 @@ export interface WorkerOptions {
   role?: RoleDef;
   /** Extension tools (command and MCP). Filtered by the role's allowlist here. */
   extraTools?: AgentTool[];
+  /** True for paths no worker may change: acceptance files and swarm-it's own config. */
+  isProtected?: (path: string) => boolean;
 }
 
 const KEEP_FULL_RESULTS = 6;
@@ -119,6 +121,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
               scope: o.subtask.scope,
               sandbox: o.sandbox,
               commandTimeout: o.commandTimeout,
+              readOnly: !canWrite,
+              signal: o.meter.signal,
               onExec: (command, exitCode) => o.log.event("exec", { who: o.id, command, exit_code: exitCode }),
               extra,
             },
@@ -136,7 +140,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
       messages.push({ role: "user", content: `RESULT:\n${result}${reminder}` });
     }
   } catch (err) {
-    if (err instanceof BudgetExhausted) {
+    if (err instanceof Cancelled) {
+      status = "cancelled";
+      error = err.message;
+    } else if (err instanceof BudgetExhausted) {
       status = "failed";
       error = err.message;
     } else {
@@ -149,7 +156,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
     o.log.event("security", { who: o.id, detail: "workspace .git entry was modified; output discarded" });
     return { subtaskId: o.subtask.id, status: "failed", summary, claims, patch: "", filesChanged: [], steps, error: "Workspace .git entry was modified inside the sandbox. Output discarded." };
   }
-  const { patch, files } = canWrite ? await collectPatch(o.workspace) : { patch: "", files: [] };
+  // Only in-scope, unprotected paths leave the workspace. A sandboxed command can write anywhere in
+  // its copy, so this is where scope and protected files are enforced, not in the file tools alone.
+  const keep = (f: string) => inScope(f, o.subtask.scope) && !o.isProtected?.(f);
+  const { patch, files, excluded } = canWrite ? await collectPatch(o.workspace, keep) : { patch: "", files: [], excluded: [] };
+  if (excluded.length) o.log.event("excluded", { who: o.id, files: excluded });
   const result: WorkerResult = {
     subtaskId: o.subtask.id,
     status,
@@ -159,6 +170,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
     filesChanged: files,
     steps: Math.min(steps, o.maxSteps),
     error,
+    ...(excluded.length ? { excluded } : {}),
   };
   o.log.writeJson(join("workers", o.id, "result.json"), { ...result, patch: undefined });
   o.log.writeText(join("workers", o.id, "patch.diff"), patch);

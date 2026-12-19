@@ -41,13 +41,15 @@ export function rolesPrompt(roles: { name: string; description: string }[]): str
 }
 
 export const FIXUP_SYSTEM = `ROLE: planner
-The previous round did not meet the objective. You get the failed checks and review faults.
+The previous round did not meet the objective. You get the failed or skipped checks, review faults and
+unmet obligations (subtasks whose work was dropped, failed or never delivered).
 Plan the smallest set of subtasks that fixes them. Same rules and shape as planning:
 - Split only where fixes are independent and touch disjoint files.
+- Every unmet obligation needs a subtask that lists its id in "resolves".
 
 ${JSON_ONLY}
 Shape:
-{"subtasks": [{"id": "f1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string], "role": string or null}]}`;
+{"subtasks": [{"id": "f1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string], "role": string or null, "resolves": [string]}]}`;
 
 export function workerSystem(opts: { canWrite: boolean; canRun: boolean; maxSteps: number; extra?: string[]; role?: { name: string; instructions: string }; builtIn?: (name: string) => boolean }): string {
   const allow = opts.builtIn ?? (() => true);

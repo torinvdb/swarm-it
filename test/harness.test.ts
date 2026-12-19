@@ -9,7 +9,7 @@ import { buildHandoff } from "../src/handoff.js";
 import { McpServer, SUPPORTED_VERSIONS, TOOLS } from "../src/mcp.js";
 import { ScriptedProvider } from "../src/providers/offline.js";
 import { runSwarm } from "../src/run.js";
-import { openRun } from "../src/runlog.js";
+import { openRun, openRunExact } from "../src/runlog.js";
 import { FakeSandbox, settings, swarmResponder, tempDir, writeTree } from "./helpers.js";
 
 const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -43,7 +43,7 @@ test("harness subtasks skip the planner, and the result merges back on a branch 
   const repo = gitRepo({ "README.md": "hi\n", ".gitignore": ".swarm-it/\n" });
   const start = git(repo, "rev-parse", "HEAD");
   const runs = join(repo, ".swarm-it");
-  const subtasksFile = join(repo, ".swarm-it-subtasks.json");
+  const subtasksFile = join(tempDir(), "subtasks.json");
   writeFileSync(subtasksFile, JSON.stringify(HARNESS_SUBTASKS));
   const provider = new ScriptedProvider(swarmResponder());
   const report = await runSwarm({ ask: "add docs and code", target: repo, subtasksFile, settings: settings(runs), confirm: async () => true, provider, reviewProvider: provider, sandbox: new FakeSandbox() });
@@ -52,7 +52,8 @@ test("harness subtasks skip the planner, and the result merges back on a branch 
   assert.equal(provider.calls.filter((c) => c.role === "planner").length, 0, "planner must not run when subtasks are given");
   assert.equal(report.plan?.mode, "swarm");
   assert.equal(report.targetCommit, start);
-  assert.equal(report.targetDirty, true, "the untracked subtasks file makes the tree dirty");
+  assert.equal(report.targetDirty, false);
+  assert.equal(report.verification?.level, "verified");
 
   // The harness moves on before merging back.
   writeTree(repo, { "other.txt": "later\n" });
@@ -60,12 +61,14 @@ test("harness subtasks skip the planner, and the result merges back on a branch 
   git(repo, "commit", "--quiet", "-m", "later");
 
   const handoff = buildHandoff(openRun(runs, "latest"));
-  assert.equal(handoff.format, "swarm-it.handoff/1");
+  assert.equal(handoff.format, "swarm-it.handoff/2");
+  assert.equal(handoff.deliverable, true);
   assert.deepEqual(handoff.changedFiles, ["docs/a.md", "src/b.ts"]);
   assert.deepEqual(handoff.openFaults, []);
   assert.ok(handoff.merge[0].includes("--branch"));
 
-  const res = await applyRun(openRun(runs, "latest"), { branch: "swarm-it/test" });
+  const exact = () => openRunExact(runs, report.run, "apply");
+  const res = await applyRun(exact(), { branch: "swarm-it/test" });
   assert.equal(res.mode, "branch");
   assert.equal(res.base, start);
   assert.equal(git(repo, "rev-parse", "swarm-it/test^"), start);
@@ -73,11 +76,22 @@ test("harness subtasks skip the planner, and the result merges back on a branch 
   assert.equal(git(repo, "branch", "--show-current"), "main", "checkout is not switched");
   assert.equal(git(repo, "status", "--porcelain", "--", "src", "docs"), "", "working tree is not touched");
   assert.equal(git(repo, "worktree", "list").split("\n").length, 1, "temporary worktree is removed");
-  await assert.rejects(applyRun(openRun(runs, "latest"), { branch: "swarm-it/test" }), /already exists/);
+  // Delivering the same thing again changes nothing; other content under that name is refused.
+  const again = await applyRun(exact(), { branch: "swarm-it/test" });
+  assert.equal(again.already, true);
+  assert.equal(again.commit, res.commit);
+  git(repo, "branch", "swarm-it/taken", "main");
+  await assert.rejects(applyRun(exact(), { branch: "swarm-it/taken" }), /already exists/);
 
-  const dry = await applyRun(openRun(runs, "latest"), { branch: "swarm-it/dry", check: true });
+  const dry = await applyRun(exact(), { branch: "swarm-it/dry", check: true });
   assert.equal(dry.mode, "check");
   assert.throws(() => git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/swarm-it/dry"));
+
+  // Onto the moved checkout: refused until the approved checks run again on it.
+  await assert.rejects(applyRun(exact(), { branch: "swarm-it/now", base: "main" }), /not the commit the run started from/);
+  const re = await applyRun(exact(), { branch: "swarm-it/now", base: "main", reverify: true, sandbox: new FakeSandbox() });
+  assert.equal(re.reverified, true);
+  assert.equal(git(repo, "show", "swarm-it/now:other.txt"), "later");
 });
 
 test("mcp server answers discover, legacy initialize and lists tools in a fixed order", async () => {
@@ -109,23 +123,46 @@ test("mcp server answers discover, legacy initialize and lists tools in a fixed 
   const missing = (await server.handle({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { _meta: meta, name: "swarm_result", arguments: {} } })) as any;
   assert.equal(missing.result.isError, true);
   assert.match(missing.result.content[0].text, /fix:/);
+
+  // Preflight starts nothing and returns a grant; start refuses without one.
+  const pf = (await server.handle({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { _meta: meta, name: "swarm_preflight", arguments: { options: { provider: "offline" } } } })) as any;
+  assert.equal(pf.result.isError, false);
+  assert.match(pf.result.structuredContent.grant, /^[0-9a-f]{16}$/);
+  assert.ok(pf.result.structuredContent.routes.some((r: { kind: string }) => r.kind === "model"));
+  const start = TOOLS.find((t) => t.name === "swarm_start");
+  assert.deepEqual((start?.inputSchema as { required: string[] }).required, ["grant"]);
+  const apply = TOOLS.find((t) => t.name === "swarm_apply");
+  assert.deepEqual((apply?.inputSchema as { required: string[] }).required, ["run"]);
 });
 
 test("cli start, wait, handoff and the mcp server over stdio work end to end offline", async () => {
   const dir = gitRepo({ "README.md": "hi\n", "src/x.ts": "export {};\n" });
   const env = { ...process.env, SWARM_IT_PROVIDER: "offline", SWARM_IT_SANDBOX: "none" };
   const run = (...args: string[]) => execFileSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8" });
+  // Exit status 1 means "finished, not met"; the output is still the answer.
+  const out = (...args: string[]) => {
+    try {
+      return run(...args);
+    } catch (err) {
+      return String((err as { stdout?: string }).stdout ?? "");
+    }
+  };
 
-  const id = run("start", "survey the repo").trim();
+  // No terminal and no --yes: nothing starts.
+  assert.throws(() => run("start", "survey the repo"), /approval/);
+  const preflight = JSON.parse(run("preflight", "--json"));
+  const id = run("start", "survey the repo", "--grant", preflight.grant).trim();
   assert.match(id, /^\d{8}-\d{6}-[0-9a-f]{4}$/);
-  const waited = JSON.parse(run("wait", id, "--timeout", "60", "--json"));
+  const waited = JSON.parse(out("wait", id, "--timeout", "60", "--json"));
   assert.equal(waited.state, "done");
-  assert.equal(waited.status, "met");
+  // Offline answers are reviewed, not verified: no check ran.
+  assert.equal(waited.status, "reviewed");
   const handoff = JSON.parse(run("handoff", id, "--json"));
-  assert.equal(handoff.status, "met");
+  assert.equal(handoff.status, "reviewed");
+  assert.equal(handoff.deliverable, false);
   assert.ok(handoff.answer.length > 0);
 
-  const events = run("run", "survey again", "--yes", "--events").trim().split("\n").map((l) => JSON.parse(l));
+  const events = out("run", "survey again", "--yes", "--events").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(events[0].type, "start");
   assert.ok(events.some((e) => e.type === "plan"));
   assert.equal(events[events.length - 1].type, "report");
@@ -155,7 +192,8 @@ test("cli start, wait, handoff and the mcp server over stdio work end to end off
     return reply.result.structuredContent;
   };
   try {
-    const started = await call("swarm_start", { task: "list the files", subtasks: [{ id: "s1", title: "list", instructions: "list files", mode: "read" }] });
+    const pf = await call("swarm_preflight", {});
+    const started = await call("swarm_start", { task: "list the files", grant: pf.grant, subtasks: [{ id: "s1", title: "list", instructions: "list files", mode: "read" }] });
     const status = await call("swarm_status", { run: started.run, wait_seconds: 50 });
     assert.equal(status.state, "done");
     const result = await call("swarm_result", { run: started.run });

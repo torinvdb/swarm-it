@@ -128,7 +128,11 @@ export function renderDoctor(checks: DoctorCheck[]): string {
     .join("\n");
 }
 
-/** Roles, tools and MCP servers. With --deep, MCP servers are started and their tools listed. */
+/**
+ * Roles, tools and MCP servers. Passive by default. With --deep, MCP servers are started and their tools
+ * listed, but only when the person granted host tools with --mcp or SWARM_IT_MCP=1: a project file can
+ * list servers, it cannot make doctor run them.
+ */
 async function extensionChecks(s: Settings, deep: boolean): Promise<DoctorCheck[]> {
   let ext;
   try {
@@ -145,12 +149,17 @@ async function extensionChecks(s: Settings, deep: boolean): Promise<DoctorCheck[
   const tools = Object.keys(ext.tools);
   if (tools.length) out.push({ name: "tools", status: "ok", detail: `${tools.join(", ")} (run in the sandbox)` });
   for (const [name, def] of Object.entries(ext.mcpServers)) {
-    if (!deep) {
-      out.push({ name: `mcp ${name}`, status: s.mcp ? "ok" : "warn", detail: `${def.command} (${s.mcp ? "starts with --mcp" : "off until you pass --mcp"})`, fix: s.mcp ? undefined : "Pass --mcp to run it. It runs on the host, outside the sandbox." });
+    if (!deep || !s.mcp) {
+      out.push({
+        name: `mcp ${name}`,
+        status: s.mcp ? "ok" : "warn",
+        detail: `${def.command} (${s.mcp ? "starts with --mcp" : deep ? "not started: deep checks start host tools only with --mcp" : "off until you pass --mcp"})`,
+        fix: s.mcp ? undefined : "Pass --mcp to run it. It runs on the host, outside the sandbox.",
+      });
       continue;
     }
     try {
-      const { tools: listed, clients } = await mcpTools({ [name]: def });
+      const { tools: listed, clients } = await mcpTools({ [name]: def }, { allowEffects: s.allowEffects });
       for (const c of clients) c.close();
       out.push({ name: `mcp ${name}`, status: "ok", detail: `started; agents can call ${listed.map((t) => t.name.replace(`mcp__${name}__`, "")).join(", ")}` });
     } catch (err) {

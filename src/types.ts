@@ -3,6 +3,11 @@ export interface Check {
   description: string;
   /** Shell command run inside the sandbox. Exit code 0 means the check passed. */
   command?: string;
+  /**
+   * A required check must run and pass before a run counts as verified. Defaults to true for
+   * checks with a command. Checks without a command are judged by review and never verify a run.
+   */
+  required?: boolean;
 }
 
 export interface Budget {
@@ -33,6 +38,8 @@ export interface Subtask {
   dependsOn: string[];
   /** Project role name from .swarm-it/roles. */
   role?: string;
+  /** Fix rounds: ids of earlier subtasks whose unmet obligations this subtask replaces. */
+  resolves?: string[];
 }
 
 export type WidthBasis = "measured" | "rule";
@@ -47,7 +54,7 @@ export interface Plan {
   checklist: Subtask[];
 }
 
-export type WorkerStatus = "done" | "step_limit" | "failed";
+export type WorkerStatus = "done" | "step_limit" | "failed" | "cancelled";
 
 export interface WorkerResult {
   subtaskId: string;
@@ -58,6 +65,8 @@ export interface WorkerResult {
   filesChanged: string[];
   steps: number;
   error?: string;
+  /** Paths the worker changed that were dropped before integration: out of scope or protected. */
+  excluded?: string[];
 }
 
 export type Severity = "blocker" | "major" | "minor";
@@ -96,4 +105,44 @@ export interface LedgerEntry {
   source: string;
 }
 
-export type RunStatus = "met" | "not_met" | "budget_exhausted" | "aborted" | "planned" | "failed";
+/**
+ * Operational outcome of a run. "met" is reserved for complete evidence: every required check ran and
+ * passed, review did not veto, and every contribution was accounted for. "reviewed" means the only
+ * evidence is a passing review. "simulated" is the demo.
+ */
+export type RunStatus =
+  | "met"
+  | "reviewed"
+  | "not_met"
+  | "partial"
+  | "blocked"
+  | "budget_exhausted"
+  | "cancelled"
+  | "aborted"
+  | "planned"
+  | "failed"
+  | "simulated";
+
+/** How much of the result is backed by evidence, separate from how the run ended. */
+export type VerificationLevel = "verified" | "reviewed" | "unverified" | "failed" | "simulated" | "legacy";
+
+export interface Verification {
+  level: VerificationLevel;
+  /** Why the level is not "verified", one line each. Empty when verified. */
+  reasons: string[];
+  /** Required command checks that passed, out of all required command checks. */
+  requiredPassed: number;
+  requiredTotal: number;
+}
+
+/** Something a subtask owed the run: its change (write) or its findings (read). */
+export interface Obligation {
+  subtask: string;
+  title: string;
+  mode: SubtaskMode;
+  state: "open" | "delivered" | "cleared";
+  /** Why it is open, or which worker delivered or cleared it. */
+  detail: string;
+  /** Round the obligation was created in. */
+  round: number;
+}

@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+<svg role="img" aria-labelledby="sandbox-title" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+<title id="sandbox-title">The sandbox: each agent command runs in a fresh container with no network, a read-only root and no host secrets; only the patch comes out.</title>
 <defs>
   <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05010f"/><stop offset="1" stop-color="#160033"/></linearGradient>
   <filter id="glow" filterUnits="userSpaceOnUse" x="-20" y="-20" width="2000" height="2000"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>

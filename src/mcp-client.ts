@@ -10,6 +10,17 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: unknown;
+  /** True when the server marks the tool readOnlyHint. Anything else is treated as able to change things. */
+  readOnly: boolean;
+}
+
+/** Environment variables a host tool gets from ours. Everything else, keys included, stays out. */
+const PASS_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE"];
+
+export function minimalEnv(extra: Record<string, string> = {}, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of PASS_ENV) if (env[k] !== undefined) out[k] = env[k] as string;
+  return { ...out, ...extra };
 }
 
 const LEGACY_VERSION = "2025-06-18";
@@ -24,14 +35,18 @@ export class McpClient {
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private modern = true;
   private stderr = "";
+  private readonly cwd: string;
+  callTimeoutMs = CALL_TIMEOUT_MS;
 
-  constructor(name: string, def: McpServerDef) {
+  /** `cwd` is fixed: the folder the configuration came from. */
+  constructor(name: string, def: McpServerDef, cwd = process.cwd()) {
     this.name = name;
     this.def = def;
+    this.cwd = cwd;
   }
 
   async start(): Promise<void> {
-    const proc = spawn(this.def.command, this.def.args ?? [], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...(this.def.env ?? {}) } });
+    const proc = spawn(this.def.command, this.def.args ?? [], { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"], env: minimalEnv(this.def.env ?? {}) });
     this.proc = proc;
     proc.stderr?.on("data", (d: Buffer) => {
       this.stderr = (this.stderr + d.toString()).slice(-4000);
@@ -72,15 +87,16 @@ export class McpClient {
     const tools: McpTool[] = [];
     let cursor: string | undefined;
     do {
-      const res = (await this.request("tools/list", cursor ? { cursor } : {})) as { tools?: McpTool[]; nextCursor?: string };
-      tools.push(...(res.tools ?? []));
+      const res = (await this.request("tools/list", cursor ? { cursor } : {})) as { tools?: (McpTool & { annotations?: { readOnlyHint?: boolean } })[]; nextCursor?: string };
+      tools.push(...(res.tools ?? []).map((t) => ({ ...t, readOnly: t.annotations?.readOnlyHint === true })));
       cursor = res.nextCursor;
     } while (cursor);
-    return tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema }));
+    return tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema, readOnly: t.readOnly }));
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<string> {
-    const res = (await this.request("tools/call", { name, arguments: args })) as { content?: { type: string; text?: string }[]; isError?: boolean; structuredContent?: unknown };
+  /** Throws McpTimeout when the server does not answer in time: the call may or may not have taken effect. */
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    const res = (await this.request("tools/call", { name, arguments: args }, this.callTimeoutMs, signal)) as { content?: { type: string; text?: string }[]; isError?: boolean; structuredContent?: unknown };
     const text = (res.content ?? []).map((c) => (c.type === "text" ? (c.text ?? "") : `[${c.type} content]`)).join("\n");
     const body = text || (res.structuredContent !== undefined ? JSON.stringify(res.structuredContent) : "");
     return res.isError ? `ERROR: ${body}` : body;
@@ -91,15 +107,33 @@ export class McpClient {
     this.proc?.kill();
   }
 
-  private request(method: string, params: Record<string, unknown>, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+  private request(method: string, params: Record<string, unknown>, timeoutMs = CALL_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new McpTimeout(`${method} not sent: the run was stopped.`, false));
     const id = this.nextId++;
     const meta = this.modern ? { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN_VERSION, "io.modelcontextprotocol/clientInfo": { name: "swarm-it", version: VERSION }, "io.modelcontextprotocol/clientCapabilities": {} } } : {};
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new McpTimeout(`MCP server ${this.name} call ${method} was cut off: the run was stopped.`, true));
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`MCP server ${this.name} did not answer ${method} in ${timeoutMs / 1000}s.`));
+        signal?.removeEventListener("abort", onAbort);
+        reject(new McpTimeout(`MCP server ${this.name} did not answer ${method} in ${timeoutMs / 1000}s.`, true));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, {
+        resolve: (v) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        reject: (e) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(e);
+        },
+        timer,
+      });
       this.proc?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, ...meta } }) + "\n");
     });
   }
@@ -122,5 +156,12 @@ export class McpClient {
       `MCP server ${this.name} did not start: ${(err as Error).message}`,
       `Check "mcpServers.${this.name}" in .swarm-it.json. Its stderr: ${this.stderr.trim().slice(-300) || "(empty)"}`,
     );
+  }
+}
+
+/** No answer in time. `sent` is true when the request reached the server, so its outcome is unknown. */
+export class McpTimeout extends Error {
+  constructor(message: string, readonly sent: boolean) {
+    super(message);
   }
 }

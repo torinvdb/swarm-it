@@ -11,10 +11,15 @@
   #controls:hover { opacity:1; }
   button, select, label.file { background:#04020ccc; color:#7fe9ff; border:1px solid #1d6b80; border-radius:4px; padding:5px 9px; font:inherit; font-size:13px; cursor:pointer; }
   label.file input { display:none; }
+  #badge { position:fixed; left:16px; bottom:16px; color:#ffd166; border:1px solid #ffd16688; background:#04020ccc; border-radius:4px; padding:4px 9px; font-size:13px; letter-spacing:.08em; }
+  #badge:empty { display:none; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
+<canvas id="c" role="img" aria-label="Animated replay of a swarm-it run"></canvas>
+<p id="summary" class="sr" aria-live="polite"></p>
+<div id="badge" role="note"></div>
 <div id="controls">
   <select id="scenario" aria-label="Scenario">
     <option value="swarm">swarm</option>
@@ -32,7 +37,7 @@ const SAMPLES = {
     tokens: { total: 412000, budget: 1000000 },
     rounds: [{ round: 1, plan: { mode: "swarm", width: 3, reason: "3 independent subtasks. Width 3 because 3 subtasks can run at once." },
       workers: [{ id: "r1-s1", status: "done", files: [] }, { id: "r1-s2", status: "done", files: [] }, { id: "r1-s3", status: "done", files: [] }],
-      conflicts: [], checks: [{ id: "c1", status: "pass" }, { id: "c2", status: "skipped" }], review: { verdict: "pass", adjudicated: false, faults: [] }, met: true }] },
+      conflicts: [], checks: [{ id: "c1", status: "pass" }, { id: "c2", status: "pass" }], review: { verdict: "pass", adjudicated: false, faults: [] }, met: true }] },
   single: { ask: "make the failing tests in src/date pass", status: "met", reason: "End state met in round 1.",
     tokens: { total: 158000, budget: 1000000 },
     rounds: [{ round: 1, plan: { mode: "single", width: 1, reason: "Every subtask depends on the one before it." },
@@ -186,11 +191,15 @@ function buildTimeline(run) {
 const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const checkLine = (r) => r.checks.map((c) => `${c.id} ${c.status === "pass" ? "ok" : c.status === "fail" ? "FAIL" : "skip"}`).join("  ");
 
+function resultTitle(run) {
+  return { met: "Verified", reviewed: "Reviewed, not executed", simulated: "Simulation", budget_exhausted: "Budget spent", partial: "Partial", blocked: "Blocked", cancelled: "Cancelled" }[run.status] || "Not met";
+}
+
 /** Headline (a few words) and one technical line per stage. */
 function captionFor(seg, run) {
   const r = seg.r, round = r ? `R${r.round}  ` : "";
   switch (seg.kind) {
-    case "task": return ["Task", `swarm-it run "${(run.ask || "").slice(0, 60)}${(run.ask || "").length > 60 ? "..." : ""}"`];
+    case "task": return ["Task", run.ask ? `swarm-it run "${run.ask.slice(0, 60)}${run.ask.length > 60 ? "..." : ""}"` : "task text not included in this replay"];
     case "objective": return ["Make it measurable", "goal + end state + checks + budget, confirmed before work"];
     case "decide": return [round + (r.plan.mode === "single" ? "One agent" : `Swarm x${r.plan.width}`), r.plan.mode === "single" ? "chained or small: parallel agents would cost more and do worse" : "independent subtasks, disjoint write scopes"];
     case "dispatch": return [round + "Fan out", "one git worktree per worker, secrets and .git excluded"];
@@ -200,15 +209,23 @@ function captionFor(seg, run) {
     case "checks": return [round + "Check", checkLine(r) || "no command checks"];
     case "review": return [round + "Blind review", r.review ? (r.review.adjudicated ? `reviewers split, adjudicator: ${r.review.verdict}` : `objective + diff only: ${r.review.verdict}`) : "skipped"];
     case "fix": return [round + "Not met", `${(r.review?.faults || []).length || "failed"} faults -> next round's plan`];
-    case "result": return [run.status === "met" ? "End state met" : run.status === "budget_exhausted" ? "Budget spent" : "Not met", `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
-    default: return [run.status === "met" ? "End state met" : "Stopped", `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
+    case "result": return [resultTitle(run), `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
+    default: return [resultTitle(run), `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
   }
 }
 
 // ---------- state ----------
 let RUN = null, TL = null, T = 0, playing = true;
 const routes = {};
-function setRun(run) { RUN = run; TL = buildTimeline(run); T = 0; }
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function setRun(run, sample) {
+  RUN = run; TL = buildTimeline(run); T = REDUCED ? TL.total - 0.01 : 0;
+  const checks = run.rounds.flatMap((r) => r.checks.map((c) => `${c.id} ${c.status}`));
+  const summary = `Run ${resultTitle(run)}. ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}, ${run.rounds.map((r) => (r.plan.mode === "single" ? "one agent" : `${r.plan.width} agents`)).join(" then ")}. Checks: ${checks.join(", ") || "none"}.`;
+  document.getElementById("c").setAttribute("aria-label", summary);
+  document.getElementById("summary").textContent = summary;
+  document.getElementById("badge").textContent = run.status === "simulated" || run.simulated ? "SIMULATION: scripted model, nothing executed" : sample ? "SAMPLE: scripted example, not a real run" : "";
+}
 
 const R = (key, pts) => routes[key] || (routes[key] = route(pts));
 
@@ -326,7 +343,7 @@ function frame(time) {
   station(P.merge, "MERGE", mergeDetail, COL.cyan, on.merge);
   station(P.checks, "CHECKS", checksDetail, COL.gold, on.checks);
   station(P.review, "REVIEW", reviewDetail, COL.magenta, on.review);
-  station(P.done, doneTitle, RUN.status === "met" ? "met" : "budget / rounds", doneColor, on.done);
+  station(P.done, doneTitle, RUN.status === "met" ? "verified" : RUN.status.replace("_", " "), doneColor, on.done);
   if (on.done > 0.5 && RUN.status === "met") {
     const pulse = 0.5 + 0.5 * Math.sin(time * 3);
     withGlow(COL.green, 30, () => { ctx.globalAlpha = 0.25 * pulse * on.done; ctx.strokeStyle = COL.green; ctx.lineWidth = 2; roundRect(P.done[0] - 74, P.done[1] - 40, 148, 80, 14); ctx.stroke(); ctx.globalAlpha = 1; });
@@ -334,7 +351,7 @@ function frame(time) {
 
   // header
   text("SWARM-IT", 40, 46, { size: 20, weight: 700, color: COL.cyan, align: "left", spacing: 6 });
-  text(RUN.ask ? (RUN.ask.length > 90 ? RUN.ask.slice(0, 87) + "..." : RUN.ask) : "", 40, 74, { size: 15, color: COL.text, align: "left", alpha: 0.85 });
+  text(RUN.ask ? (RUN.ask.length > 90 ? RUN.ask.slice(0, 87) + "..." : RUN.ask) : "task text not included", 40, 74, { size: 15, color: COL.text, align: "left", alpha: 0.85 });
 
   // caption: crossfades between stages
   const [head, detail] = captionFor(active, RUN);
@@ -355,13 +372,13 @@ let last = performance.now();
 function tick(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (playing) { T += dt; if (T > TL.total) T = 0; }
-  frame(now / 1000);
+  frame(REDUCED ? 0 : now / 1000);
   requestAnimationFrame(tick);
 }
 
 const sel = document.getElementById("scenario");
 const playBtn = document.getElementById("play");
-sel.addEventListener("change", () => setRun(SAMPLES[sel.value]));
+sel.addEventListener("change", () => setRun(SAMPLES[sel.value], true));
 playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "pause" : "play"; });
 addEventListener("keydown", (e) => { if (e.code === "Space") { e.preventDefault(); playBtn.click(); } });
 function loadFile(file) {
@@ -376,7 +393,8 @@ addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files[0
 
 // ?scenario=fix&t=12 opens a sample paused at a given second (used for screenshots).
 const params = new URLSearchParams(location.search);
-if (window.SWARM_RUN) { setRun(window.SWARM_RUN); sel.value = ""; } else setRun(SAMPLES[params.get("scenario")] || SAMPLES.swarm);
+if (window.SWARM_RUN) { setRun(window.SWARM_RUN, false); sel.value = ""; } else setRun(SAMPLES[params.get("scenario")] || SAMPLES.swarm, true);
+if (REDUCED) { playing = false; playBtn.textContent = "play"; }
 if (params.has("scenario")) sel.value = params.get("scenario");
 if (params.has("t")) { T = Number(params.get("t")) || 0; playing = false; playBtn.textContent = "play"; }
 requestAnimationFrame(tick);

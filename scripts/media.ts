@@ -390,9 +390,65 @@ ${plate(x2, y - 34, label, 17, C.red, { border: C.red })}
   return svg(w, h, `${flatGrid(w, h)}\n${parts.join("\n")}`);
 }
 
+/** What each diagram says, for screen readers and for anyone who has images off. */
+export const LABELS: Record<string, string> = {
+  hero: "swarm-it: single or multi-agent sandboxed swarms for task execution.",
+  overview: "Task, then plan (one agent or several), then run in a sandbox, then check with tests and blind review, then a branch ready to merge.",
+  pipeline: "A run: the task becomes an objective with checks, code decides one agent or a swarm, workers run in sandboxes, their changes merge, checks run and blind reviewers judge, and failures go back for a fix round.",
+  decide: "Swarm or not: a dependency chain runs as one agent, independent parts run as a swarm, writers that touch the same files run in separate waves.",
+  sandbox: "The sandbox: each agent command runs in a fresh container with no network, a read-only root and no host secrets; only the patch comes out.",
+};
+
+const MAKERS: Record<string, () => string> = { hero, overview, pipeline, decide, sandbox };
+
+/** Give a diagram a title and role so assistive tech reads it as one image with a description. */
+export function labelled(name: string): string {
+  const id = `${name}-title`;
+  return MAKERS[name]().replace(/^<svg /, `<svg role="img" aria-labelledby="${id}" `).replace(/(<svg[^>]*>)/, `$1\n<title id="${id}">${LABELS[name]}</title>`);
+}
+
+/**
+ * A still version for people who ask for reduced motion: every animation is removed and each animated
+ * attribute is set to a value from the middle of its cycle, where the diagram is fully drawn. Moving
+ * packets are dropped.
+ */
+export function still(svgText: string): string {
+  const noPackets = svgText.replace(/<circle[^>]*>(?:(?!<\/circle>)[\s\S])*?<animateMotion[\s\S]*?<\/circle>/g, "");
+  let out = "";
+  let lastOpen = -1;
+  const re = /<animate(?:Motion)?\b[^>]*\/>|<[A-Za-z][^<>]*>/g;
+  let pos = 0;
+  for (const m of noPackets.matchAll(re)) {
+    out += noPackets.slice(pos, m.index);
+    pos = m.index! + m[0].length;
+    const tag = m[0];
+    if (tag.startsWith("<animate")) {
+      const attr = /attributeName="([^"]+)"/.exec(tag)?.[1];
+      const values = /values="([^"]+)"/.exec(tag)?.[1]?.split(";");
+      if (attr && values && lastOpen >= 0) {
+        const value = values[Math.floor(values.length / 2)].trim();
+        const openEnd = out.indexOf(">", lastOpen);
+        let open = out.slice(lastOpen, openEnd);
+        const has = new RegExp(`\\s${attr}="[^"]*"`);
+        open = has.test(open) ? open.replace(has, ` ${attr}="${value}"`) : `${open} ${attr}="${value}"`;
+        out = out.slice(0, lastOpen) + open + out.slice(openEnd);
+      }
+      continue;
+    }
+    if (!tag.endsWith("/>") && !tag.startsWith("</")) lastOpen = out.length;
+    out += tag;
+  }
+  return out + noPackets.slice(pos);
+}
+
 function main(): void {
   mkdirSync(OUT, { recursive: true });
-  const files: Record<string, string> = { "hero.svg": hero(), "overview.svg": overview(), "pipeline.svg": pipeline(), "decide.svg": decide(), "sandbox.svg": sandbox() };
+  const files: Record<string, string> = {};
+  for (const name of Object.keys(MAKERS)) {
+    const full = labelled(name);
+    files[`${name}.svg`] = full;
+    files[`${name}-still.svg`] = still(full);
+  }
   for (const [name, content] of Object.entries(files)) writeFileSync(join(OUT, name), content);
   // The replay page ships in the package (assets/) and is published with the docs (docs/demo/).
   mkdirSync(join(ROOT, "docs", "demo"), { recursive: true });
