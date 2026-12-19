@@ -1,6 +1,6 @@
 {
   "name": "swarm-it",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.torinvdb/swarm-it",
   "description": "Run a task with one agent or a sandboxed swarm, decided by the task, checked by blind review.",
   "license": "MIT",
