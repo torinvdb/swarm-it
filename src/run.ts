@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { relative } from "node:path";
+import { basename, relative } from "node:path";
 import { runChecks } from "./checks.js";
 import { resolveProvider, type Settings } from "./config.js";
 import { SwarmError } from "./errors.js";
@@ -9,12 +9,14 @@ import { loadObjective, makeObjective } from "./objective.js";
 import { decide, loadSubtasks, planFixups, planSubtasks } from "./planner.js";
 import type { Provider } from "./providers/types.js";
 import { blindReview, synthesize, type ReviewOutcome } from "./review.js";
-import { RunLog } from "./runlog.js";
+import { newRunId, RunLog } from "./runlog.js";
+import { traceToOtlp } from "./otel.js";
 import { runProcess } from "./proc.js";
 import { DockerSandbox, resolveSandbox, type Sandbox } from "./sandbox.js";
 import { measuredWidth, readStats, recordStat } from "./stats.js";
-import type { Budget, CheckResult, Fault, LedgerEntry, Objective, Plan, RunStatus, WorkerResult } from "./types.js";
+import type { Budget, CheckResult, Fault, LedgerEntry, Objective, Plan, RunStatus, Subtask, WorkerResult } from "./types.js";
 import { runWorker } from "./worker.js";
+import { commandTools, loadExtensions, mcpTools, type AgentTool, type Extensions, type RoleDef } from "./extensions.js";
 import { addWorkspace, applyPatch, commitAll, diffBetween, headCommit, inventory, parseTarget, prepareBase } from "./workspace.js";
 
 export interface RunRequest {
@@ -34,12 +36,27 @@ export interface RunRequest {
   provider?: Provider;
   reviewProvider?: Provider;
   sandbox?: Sandbox;
+  /** Roles and tools. Defaults to loading them from the project and settings. */
+  extensions?: Extensions;
+  /** Extra tools for every agent, for library users. Role allowlists still apply. */
+  tools?: AgentTool[];
 }
 
 export interface RoundReport {
   round: number;
   plan: { mode: Plan["mode"]; width: number; reason: string; subtasks: string[] };
-  workers: { id: string; subtask: string; status: WorkerResult["status"]; steps: number; files: string[]; summary: string; error?: string }[];
+  workers: {
+    id: string;
+    subtask: string;
+    role?: string;
+    status: WorkerResult["status"];
+    steps: number;
+    files: string[];
+    summary: string;
+    error?: string;
+    /** Best-of-N: every candidate with the checks it passed. */
+    attempts?: { id: string; status: WorkerResult["status"]; passed: number; files: number; picked: boolean }[];
+  }[];
   conflicts: { worker: string; detail: string }[];
   checks: CheckResult[];
   review?: { verdict: "pass" | "fail"; adjudicated: boolean; faults: Fault[]; reviewers: string[] };
@@ -76,10 +93,41 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
   const s = req.settings;
   // Resolve everything that can fail on setup before a run folder exists.
   const target = parseTarget(req.target);
+  const ext = req.extensions ?? loadExtensions(s);
   const provider = req.provider ?? (await resolveProvider(s)).provider;
   const reviewProvider = req.reviewProvider ?? (await reviewProviderFor(s, provider));
+  const roleProviders = await resolveRoleProviders([...ext.roles, ...ext.reviewers], s, req.provider ? undefined : provider);
   const sandbox = req.sandbox ?? (await resolveSandbox({ mode: s.sandbox, image: s.image, network: s.network, cpus: s.cpus, memory: s.memory }));
-  const subtasksFromHarness = req.subtasksFile ? loadSubtasks(req.subtasksFile) : undefined;
+  const subtasksFromHarness = req.subtasksFile ? loadSubtasks(req.subtasksFile, ext.roles) : undefined;
+  const servers = Object.keys(ext.mcpServers);
+  if (servers.length && !s.mcp) log.warn(`Not starting MCP servers ${servers.join(", ")}: pass --mcp to allow them (they run on the host).`);
+  const mcp = s.mcp ? await mcpTools(ext.mcpServers) : { tools: [], clients: [] };
+  const runId = req.runId ?? newRunId();
+  const flushTrace = s.otlp ? traceToOtlp(s.otlp, runId) : undefined;
+  try {
+    return await execute({ ...req, runId }, { target, ext, provider, reviewProvider, roleProviders, sandbox, subtasksFromHarness, tools: [...commandTools(ext.tools), ...mcp.tools, ...(req.tools ?? [])] });
+  } finally {
+    for (const c of mcp.clients) c.close();
+    const problem = await flushTrace?.();
+    if (problem) log.warn(problem);
+  }
+}
+
+interface Setup {
+  target: ReturnType<typeof parseTarget>;
+  ext: Extensions;
+  provider: Provider;
+  reviewProvider: Provider;
+  roleProviders: Map<string, Provider>;
+  sandbox: Sandbox;
+  subtasksFromHarness?: Subtask[];
+  tools: AgentTool[];
+}
+
+async function execute(req: RunRequest, setup: Setup): Promise<RunReport> {
+  const s = req.settings;
+  const { target, ext, provider, reviewProvider, roleProviders, sandbox, subtasksFromHarness, tools } = setup;
+  const roleNamed = (name?: string): RoleDef | undefined => (name ? ext.roles.find((r) => r.name === name) : undefined);
   const runLog = new RunLog(s.runsDir, req.runId);
   if (sandbox instanceof DockerSandbox) sandbox.runLabel = runLog.id;
   runLog.event("start", { ask: req.ask, target: target.ref, kind: target.kind });
@@ -123,7 +171,7 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
 
     const measured = measuredWidth(readStats(s.runsDir));
     log.step("plan", subtasksFromHarness ? `${subtasksFromHarness.length} subtasks from ${req.subtasksFile}` : "splitting into subtasks");
-    let plan = decide(subtasksFromHarness ?? (await planSubtasks(objective, files, provider, meter, runLog)), budget, measured);
+    let plan = decide(subtasksFromHarness ?? (await planSubtasks(objective, files, provider, meter, runLog, ext.roles)), budget, measured);
     report.plan = plan;
     runLog.writeJson("plan.json", plan);
     runLog.event("plan", { mode: plan.mode, width: plan.width, reason: plan.reason, subtasks: plan.waves.flat().map((t) => t.id), source: subtasksFromHarness ? "harness" : "planner" });
@@ -160,32 +208,56 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
 
       for (const [w, wave] of plan.waves.entries()) {
         const startSha = await headCommit(integ);
-        const results = await pool(wave, plan.width, async (subtask) => {
-          const id = `r${round}-${subtask.id}`;
+        const runOne = async (subtask: Subtask, id: string): Promise<WorkerResult & { workspace: string }> => {
           const ws = runLog.path("ws", id);
           await addWorkspace(base, ws, startSha);
-          log.step(id, `${subtask.mode}: ${subtask.title}`);
-          runLog.event("worker_start", { worker: id, subtask: subtask.id, mode: subtask.mode, title: subtask.title });
-          return runWorker({
+          const role = roleNamed(subtask.role);
+          log.step(id, `${subtask.mode}${role ? ` as ${role.name}` : ""}: ${subtask.title}`);
+          runLog.event("worker_start", { worker: id, subtask: subtask.id, mode: subtask.mode, title: subtask.title, ...(role ? { role: role.name } : {}) });
+          const result = await runWorker({
             id,
             subtask,
             objective,
             workspace: ws,
             inventory: inventory(ws),
-            provider,
+            provider: (role && roleProviders.get(role.name)) ?? provider,
             meter,
             log: runLog,
             sandbox,
             maxSteps: s.steps,
             commandTimeout: s.commandTimeout,
             checklist: plan.mode === "single" ? plan.checklist : undefined,
+            role,
+            extraTools: tools,
           });
+          return { ...result, workspace: ws };
+        };
+        const attempts = new Map<string, NonNullable<RoundReport["workers"][number]["attempts"]>>();
+        const results = await pool(wave, plan.width, async (subtask) => {
+          const id = `r${round}-${subtask.id}`;
+          if (s.attempts <= 1 || subtask.mode !== "write") return runOne(subtask, id);
+          const candidates = await Promise.all(Array.from({ length: s.attempts }, (_, k) => runOne(subtask, `${id}.a${k + 1}`)));
+          const scored = await scoreCandidates(candidates, objective, sandbox, s.commandTimeout, runLog);
+          attempts.set(subtask.id, scored.map((c) => ({ id: c.id, status: c.result.status, passed: c.passed, files: c.result.filesChanged.length, picked: c.picked })));
+          runLog.event("attempts", { worker: id, candidates: scored.map((c) => ({ id: c.id, passed: c.passed, picked: c.picked })) });
+          return scored.find((c) => c.picked)!.result;
         });
         for (const r of results) {
           const id = `r${round}-${r.subtaskId}`;
+          const role = wave.find((t) => t.id === r.subtaskId)?.role;
           log.step(id, `${r.status} in ${r.steps} steps, ${r.filesChanged.length} files changed`);
           runLog.event("worker_done", { worker: id, status: r.status, steps: r.steps, files: r.filesChanged });
-          roundReport.workers.push({ id, subtask: r.subtaskId, status: r.status, steps: r.steps, files: r.filesChanged, summary: r.summary, error: r.error });
+          roundReport.workers.push({
+            id,
+            subtask: r.subtaskId,
+            ...(role ? { role } : {}),
+            status: r.status,
+            steps: r.steps,
+            files: r.filesChanged,
+            summary: r.summary,
+            error: r.error,
+            ...(attempts.has(r.subtaskId) ? { attempts: attempts.get(r.subtaskId) } : {}),
+          });
           allClaims.push(...r.claims.map((c) => `${id}: ${c}`));
           if (r.summary) findings.push({ id, summary: r.summary, claims: r.claims });
           const applied = await applyPatch(integ, r.patch);
@@ -212,7 +284,8 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
       let review: ReviewOutcome | undefined;
       if (s.reviewers > 0) {
         log.step("review", `${s.reviewers} blind reviewer(s)`);
-        review = await blindReview({ objective, patch, answer, claims: allClaims, checks: roundReport.checks }, s.reviewers, reviewProvider, meter, runLog, round);
+        const lenses = ext.reviewers.map((r) => ({ name: r.name, instructions: r.instructions, provider: roleProviders.get(r.name) }));
+        review = await blindReview({ objective, patch, answer, claims: allClaims, checks: roundReport.checks }, s.reviewers, reviewProvider, meter, runLog, round, lenses);
         roundReport.review = { verdict: review.verdict, adjudicated: review.adjudicated, faults: review.faults, reviewers: review.reviews.map((r) => r.reviewer) };
         runLog.writeJson(`reviews/round-${round}.json`, review.reviews);
         runLog.event("review", { round, verdict: review.verdict, adjudicated: review.adjudicated, faults: review.faults.length });
@@ -234,7 +307,7 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
       }
       const exhausted = meter.exhausted();
       if (exhausted) throw new BudgetExhausted(exhausted);
-      const fixups = await planFixups(objective, inventory(integ), roundReport.checks, review?.faults ?? [], provider, meter, runLog);
+      const fixups = await planFixups(objective, inventory(integ), roundReport.checks, review?.faults ?? [], provider, meter, runLog, ext.roles);
       plan = decide(fixups, budget, measured);
       runLog.writeJson(`plan-round-${round + 1}.json`, plan);
     }
@@ -270,6 +343,59 @@ export async function runSwarm(req: RunRequest): Promise<RunReport> {
     }
   }
   return finish(report, runLog, meter, s, provider);
+}
+
+/**
+ * Best-of-N: run the objective's command checks in each candidate's workspace and keep the one that
+ * passes the most. Ties go to a finished worker, then fewer changed files, then fewer steps.
+ */
+async function scoreCandidates(
+  candidates: (WorkerResult & { workspace: string })[],
+  objective: Objective,
+  sandbox: Sandbox,
+  timeoutSec: number,
+  runLog: RunLog,
+): Promise<{ id: string; result: WorkerResult; passed: number; picked: boolean }[]> {
+  const scored: { id: string; k: number; result: WorkerResult; passed: number; picked: boolean }[] = [];
+  for (const [k, c] of candidates.entries()) {
+    const id = basename(c.workspace);
+    let passed = 0;
+    if (c.status !== "failed" && c.patch.trim()) {
+      const results = await runChecks(objective.checks, c.workspace, sandbox, timeoutSec, runLog);
+      passed = results.filter((r) => r.status === "pass").length;
+    }
+    scored.push({ id, k, result: c as WorkerResult, passed, picked: false });
+  }
+  const rank = (x: (typeof scored)[number]) => [-x.passed, x.result.status === "done" ? 0 : 1, x.result.patch.trim() ? 0 : 1, x.result.filesChanged.length, x.result.steps, x.k];
+  const best = [...scored].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+    return 0;
+  })[0];
+  best.picked = true;
+  return scored.map(({ id, result, passed, picked }) => ({ id, result, passed, picked }));
+}
+
+/** Providers for roles that set their own provider or model. Roles without one use the main provider. */
+async function resolveRoleProviders(roles: RoleDef[], s: Settings, main: Provider | undefined): Promise<Map<string, Provider>> {
+  const out = new Map<string, Provider>();
+  const cache = new Map<string, Provider>();
+  for (const role of roles) {
+    if (!role.provider && !role.model) continue;
+    const choice = {
+      provider: role.provider ?? s.provider,
+      model: role.model ?? (role.provider ? undefined : s.model),
+      baseUrl: role.provider ? undefined : s.baseUrl,
+    };
+    const key = JSON.stringify(choice);
+    if (!cache.has(key)) {
+      if (!main && !role.provider) continue; // injected provider in tests; keep it
+      cache.set(key, (await resolveProvider(choice)).provider);
+    }
+    out.set(role.name, cache.get(key)!);
+  }
+  return out;
 }
 
 /** Commit and dirty state of the git repo that holds `dir`, if any. */

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { SwarmError } from "./errors.js";
 import { arr, extractJson, obj, optStr, str } from "./json.js";
 import { callModel, type Meter } from "./meter.js";
-import { FIXUP_SYSTEM, PLANNER_SYSTEM } from "./prompts.js";
+import { FIXUP_SYSTEM, PLANNER_SYSTEM, rolesPrompt } from "./prompts.js";
 import type { Provider } from "./providers/types.js";
 import type { RunLog } from "./runlog.js";
 import type { WidthAdvice } from "./stats.js";
@@ -12,15 +12,15 @@ import type { Budget, CheckResult, Fault, Objective, Plan, Subtask } from "./typ
 export const TOKENS_PER_WORKER = 60_000;
 const MAX_SUBTASKS = 8;
 
-export async function planSubtasks(objective: Objective, inventory: string, provider: Provider, meter: Meter, log: RunLog): Promise<Subtask[]> {
+export async function planSubtasks(objective: Objective, inventory: string, provider: Provider, meter: Meter, log: RunLog, roles: RoleInfo[] = []): Promise<Subtask[]> {
   const content = [
     `GOAL: ${objective.goal}`,
     `END STATE: ${objective.endState}`,
     `CHECKS:\n${objective.checks.map((c) => `- ${c.id}: ${c.description}`).join("\n")}`,
     `WORKSPACE FILES:\n${inventory}`,
   ].join("\n\n");
-  const text = await callModel(provider, meter, log, { role: "planner", system: PLANNER_SYSTEM, messages: [{ role: "user", content }], maxTokens: 8000 }, "planner");
-  return parseSubtasks(extractJson(text));
+  const text = await callModel(provider, meter, log, { role: "planner", system: PLANNER_SYSTEM + rolesPrompt(roles), messages: [{ role: "user", content }], maxTokens: 8000 }, "planner");
+  return parseSubtasks(extractJson(text), roles);
 }
 
 export async function planFixups(
@@ -31,6 +31,7 @@ export async function planFixups(
   provider: Provider,
   meter: Meter,
   log: RunLog,
+  roles: RoleInfo[] = [],
 ): Promise<Subtask[]> {
   const failed = checks.filter((c) => c.status === "fail");
   const content = [
@@ -42,12 +43,12 @@ export async function planFixups(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const text = await callModel(provider, meter, log, { role: "planner", system: FIXUP_SYSTEM, messages: [{ role: "user", content }], maxTokens: 8000 }, "fixup");
-  return parseSubtasks(extractJson(text));
+  const text = await callModel(provider, meter, log, { role: "planner", system: FIXUP_SYSTEM + rolesPrompt(roles), messages: [{ role: "user", content }], maxTokens: 8000 }, "fixup");
+  return parseSubtasks(extractJson(text), roles);
 }
 
 /** Read subtasks a harness wrote: {"subtasks": [...]} or a bare array, same fields the planner returns. */
-export function loadSubtasks(file: string): Subtask[] {
+export function loadSubtasks(file: string, roles?: RoleInfo[]): Subtask[] {
   let value: unknown;
   try {
     value = JSON.parse(readFileSync(file, "utf8"));
@@ -55,7 +56,14 @@ export function loadSubtasks(file: string): Subtask[] {
     throw new SwarmError("usage", `Cannot read subtasks from ${file}: ${(err as Error).message}`, 'Pass a JSON file like {"subtasks": [{"id": "a", "title": "...", "instructions": "...", "mode": "write", "scope": ["src/a"]}]}.');
   }
   try {
-    const subtasks = parseSubtasks(Array.isArray(value) ? { subtasks: value } : value);
+    const raw = Array.isArray(value) ? value : (value as { subtasks?: unknown })?.subtasks;
+    for (const t of Array.isArray(raw) ? raw : []) {
+      const role = (t as { role?: unknown })?.role;
+      if (typeof role === "string" && role && !roles?.some((r) => r.name === role)) {
+        throw new Error(`unknown role "${role}"${roles?.length ? `; roles are ${roles.map((r) => r.name).join(", ")}` : "; no roles are defined in .swarm-it/roles"}`);
+      }
+    }
+    const subtasks = parseSubtasks(Array.isArray(value) ? { subtasks: value } : value, roles);
     if (subtasks.length === 0) throw new Error("no subtasks");
     return subtasks;
   } catch (err) {
@@ -68,7 +76,13 @@ export function formatFault(f: Fault): string {
   return `- [${f.severity}]${f.check ? ` ${f.check}` : ""}${where ? ` ${where}` : ""}: ${f.claim} Evidence: ${f.evidence} Fix: ${f.fix}`;
 }
 
-export function parseSubtasks(value: unknown): Subtask[] {
+export interface RoleInfo {
+  name: string;
+  description: string;
+}
+
+/** Parse subtasks. A role that is not in `roles` is dropped, so a made-up role falls back to a general agent. */
+export function parseSubtasks(value: unknown, roles?: RoleInfo[]): Subtask[] {
   const o = obj(value, "plan");
   const seen = new Set<string>();
   const subtasks = arr(o.subtasks, "subtasks")
@@ -78,8 +92,10 @@ export function parseSubtasks(value: unknown): Subtask[] {
       let id = (optStr(s.id, `subtasks[${i}].id`) ?? `s${i + 1}`).trim() || `s${i + 1}`;
       while (seen.has(id)) id = `${id}x`;
       seen.add(id);
+      const role = typeof s.role === "string" && s.role.trim() && (!roles || roles.some((r) => r.name === s.role)) ? s.role.trim() : undefined;
       return {
         id,
+        ...(role ? { role } : {}),
         title: str(s.title, `subtasks[${i}].title`),
         instructions: str(s.instructions, `subtasks[${i}].instructions`),
         mode: s.mode === "write" ? "write" : "read",

@@ -4,6 +4,7 @@ import { CONFIG_FILE, resolveProvider, type Settings } from "./config.js";
 import { asSwarmError } from "./errors.js";
 import { runProcess } from "./proc.js";
 import { DockerSandbox, dockerAvailable } from "./sandbox.js";
+import { loadExtensions, mcpTools } from "./extensions.js";
 
 export interface DoctorCheck {
   name: string;
@@ -34,6 +35,8 @@ export async function doctor(s: Settings, opts: { deep: boolean }): Promise<Doct
     status: "ok",
     detail: existsSync(resolve(CONFIG_FILE)) ? `${CONFIG_FILE} loaded` : `no ${CONFIG_FILE}, using defaults and environment`,
   });
+
+  out.push(...(await extensionChecks(s, opts.deep)));
 
   if (s.sandbox === "none") {
     out.push({ name: "sandbox", status: "warn", detail: "disabled by --sandbox none: agents can edit files but no commands or checks run" });
@@ -123,4 +126,37 @@ export function renderDoctor(checks: DoctorCheck[]): string {
   return checks
     .map((c) => `${c.status.padEnd(4)}  ${c.name.padEnd(width)}  ${c.detail}${c.fix ? `\n${" ".repeat(width + 8)}fix: ${c.fix}` : ""}`)
     .join("\n");
+}
+
+/** Roles, tools and MCP servers. With --deep, MCP servers are started and their tools listed. */
+async function extensionChecks(s: Settings, deep: boolean): Promise<DoctorCheck[]> {
+  let ext;
+  try {
+    ext = loadExtensions(s);
+  } catch (err) {
+    const e = asSwarmError(err);
+    return [{ name: "extensions", status: "fail", detail: e.message, fix: e.fix }];
+  }
+  const out: DoctorCheck[] = [];
+  const names = (xs: { name: string }[]) => xs.map((x) => x.name).join(", ");
+  if (ext.roles.length || ext.reviewers.length) {
+    out.push({ name: "roles", status: "ok", detail: [ext.roles.length ? `workers: ${names(ext.roles)}` : "", ext.reviewers.length ? `reviewers: ${names(ext.reviewers)}` : ""].filter(Boolean).join("; ") });
+  }
+  const tools = Object.keys(ext.tools);
+  if (tools.length) out.push({ name: "tools", status: "ok", detail: `${tools.join(", ")} (run in the sandbox)` });
+  for (const [name, def] of Object.entries(ext.mcpServers)) {
+    if (!deep) {
+      out.push({ name: `mcp ${name}`, status: s.mcp ? "ok" : "warn", detail: `${def.command} (${s.mcp ? "starts with --mcp" : "off until you pass --mcp"})`, fix: s.mcp ? undefined : "Pass --mcp to run it. It runs on the host, outside the sandbox." });
+      continue;
+    }
+    try {
+      const { tools: listed, clients } = await mcpTools({ [name]: def });
+      for (const c of clients) c.close();
+      out.push({ name: `mcp ${name}`, status: "ok", detail: `started; agents can call ${listed.map((t) => t.name.replace(`mcp__${name}__`, "")).join(", ")}` });
+    } catch (err) {
+      const e = asSwarmError(err);
+      out.push({ name: `mcp ${name}`, status: "fail", detail: e.message, fix: e.fix });
+    }
+  }
+  return out;
 }

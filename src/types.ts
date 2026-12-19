@@ -31,6 +31,8 @@ export interface Subtask {
   /** Paths or directories this subtask may change. Empty means the whole workspace. */
   scope: string[];
   dependsOn: string[];
+  /** Project role name from .swarm-it/roles. */
+  role?: string;
 }
 
 export type WidthBasis = "measured" | "rule";

@@ -32,7 +32,13 @@ Rules:
 
 ${JSON_ONLY}
 Shape:
-{"subtasks": [{"id": "s1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string]}]}`;
+{"subtasks": [{"id": "s1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string], "role": string or null}]}`;
+
+/** Appended to planner prompts when the project defines roles. */
+export function rolesPrompt(roles: { name: string; description: string }[]): string {
+  if (roles.length === 0) return "";
+  return `\n\nRoles you can assign with "role" (or null for a general agent):\n${roles.map((r) => `- ${r.name}: ${r.description}`).join("\n")}`;
+}
 
 export const FIXUP_SYSTEM = `ROLE: planner
 The previous round did not meet the objective. You get the failed checks and review faults.
@@ -41,22 +47,26 @@ Plan the smallest set of subtasks that fixes them. Same rules and shape as plann
 
 ${JSON_ONLY}
 Shape:
-{"subtasks": [{"id": "f1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string]}]}`;
+{"subtasks": [{"id": "f1", "title": string, "instructions": string, "mode": "read" or "write", "scope": [string], "depends_on": [string], "role": string or null}]}`;
 
-export function workerSystem(opts: { canWrite: boolean; canRun: boolean; maxSteps: number }): string {
-  const tools = [
-    `{"tool": "list", "path": "."}  List a directory.`,
-    `{"tool": "read", "path": "src/a.ts", "start": 1, "end": 200}  Read a file, optional 1-based line range.`,
-    `{"tool": "search", "pattern": "regex", "path": "."}  Search file contents with a regular expression.`,
-  ];
-  if (opts.canWrite) {
+export function workerSystem(opts: { canWrite: boolean; canRun: boolean; maxSteps: number; extra?: string[]; role?: { name: string; instructions: string }; builtIn?: (name: string) => boolean }): string {
+  const allow = opts.builtIn ?? (() => true);
+  const tools: string[] = [];
+  if (allow("list")) tools.push(`{"tool": "list", "path": "."}  List a directory.`);
+  if (allow("read")) tools.push(`{"tool": "read", "path": "src/a.ts", "start": 1, "end": 200}  Read a file, optional 1-based line range.`);
+  if (allow("search")) tools.push(`{"tool": "search", "pattern": "regex", "path": "."}  Search file contents with a regular expression.`);
+  if (opts.canWrite && allow("write")) {
     tools.push(`{"tool": "write", "path": "src/a.ts", "content": "..."}  Create or replace a file.`);
+  }
+  if (opts.canWrite && allow("edit")) {
     tools.push(`{"tool": "edit", "path": "src/a.ts", "old": "exact text", "new": "replacement"}  Replace one exact, unique match.`);
   }
-  if (opts.canRun) {
+  if (opts.canRun && allow("run")) {
     tools.push(`{"tool": "run", "command": "npm test"}  Run a shell command in a sandbox at /work. No network.`);
   }
+  tools.push(...(opts.extra ?? []));
   tools.push(`{"tool": "done", "summary": "what you did", "claims": ["checkable statement"]}  Finish.`);
+  const role = opts.role ? `\n\nYOUR ROLE: ${opts.role.name}\n${opts.role.instructions}` : "";
   return `ROLE: worker
 You are one agent working on one subtask inside a copy of the workspace.
 Each reply is exactly one JSON object that calls one tool. You get the tool result, then reply again.
@@ -70,7 +80,8 @@ Rules:
 - ${opts.canWrite ? "Make the change, then verify it" + (opts.canRun ? " by running it." : " by reading it back.") : "Do not change files. Report findings in the summary."}
 - Claims must be specific and checkable, for example "npm test passes" or "parseDate handles ISO week dates".
 - Do not claim anything you did not verify.
-${JSON_ONLY}`;
+- Do not repeat a call that already returned the same result. Change approach instead.
+${JSON_ONLY}${role}`;
 }
 
 export const REVIEWER_SYSTEM = `ROLE: reviewer

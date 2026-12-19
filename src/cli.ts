@@ -53,6 +53,11 @@ Budget and shape:
   --rounds <n>             Most fix rounds (default 3)
   --steps <n>              Most tool calls per agent (default 30)
   --reviewers <n>          Blind reviewers, 0 to 3 (default 2)
+  --attempts <n>           Candidates per write subtask; the one passing the most checks wins (default 1)
+
+Extensions (see docs/extending.md):
+  --mcp                    Start the MCP servers listed in .swarm-it.json (they run on the host)
+  --otlp <url>             Send traces to an OpenTelemetry collector (OTLP/HTTP, e.g. http://localhost:4318)
 
 Sandbox:
   --sandbox <mode>         auto, docker or none (default auto)
@@ -90,6 +95,9 @@ const OPTIONS = {
   rounds: { type: "string" },
   steps: { type: "string" },
   reviewers: { type: "string" },
+  attempts: { type: "string" },
+  mcp: { type: "boolean" },
+  otlp: { type: "string" },
   sandbox: { type: "string" },
   image: { type: "string" },
   network: { type: "boolean" },
@@ -305,6 +313,9 @@ function settingsFrom(v: Values): Partial<Settings> {
     rounds: int(v.rounds, "rounds"),
     steps: int(v.steps, "steps"),
     reviewers: int(v.reviewers, "reviewers"),
+    attempts: int(v.attempts, "attempts"),
+    mcp: v.mcp,
+    otlp: v.otlp,
     sandbox: v.sandbox as SandboxName | undefined,
     image: v.image,
     network: v.network,

@@ -64,6 +64,7 @@ export async function callModel(
   who: string,
 ): Promise<string> {
   meter.assertBudget();
+  const started = Date.now();
   const completion = await provider.complete(req);
   meter.record(completion);
   log.event("model_call", {
@@ -74,6 +75,7 @@ export async function callModel(
     input_tokens: completion.usage.inputTokens,
     output_tokens: completion.usage.outputTokens,
     estimated: completion.usage.estimated,
+    duration_ms: Date.now() - started,
   });
   return completion.text;
 }

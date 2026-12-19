@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join, relative, resolve } from "node:path";
 import { isInside } from "./workspace.js";
 import type { Sandbox } from "./sandbox.js";
+import type { AgentTool } from "./extensions.js";
 
 export const MAX_RESULT_CHARS = 12_000;
 
@@ -13,6 +14,8 @@ export interface ToolContext {
   sandbox: Sandbox;
   commandTimeout: number;
   onExec?: (command: string, exitCode: number) => void;
+  /** Extension tools this agent may call, by name. */
+  extra?: Map<string, AgentTool>;
 }
 
 export type Action = { tool: string } & Record<string, unknown>;
@@ -34,8 +37,15 @@ export async function runTool(ctx: ToolContext, action: Action): Promise<string>
       return edit(ctx, strArg(action, "path"), rawStrArg(action, "old"), rawStrArg(action, "new"));
     case "run":
       return run(ctx, strArg(action, "command"));
-    default:
-      throw new ToolError(`Unknown tool "${action.tool}".`);
+    default: {
+      const tool = ctx.extra?.get(action.tool);
+      if (!tool) throw new ToolError(`Unknown tool "${action.tool}".`);
+      try {
+        return await tool.call(action, { root: ctx.root, sandbox: ctx.sandbox, timeoutSec: ctx.commandTimeout });
+      } catch (err) {
+        throw new ToolError(err instanceof Error ? err.message : String(err));
+      }
+    }
   }
 }
 

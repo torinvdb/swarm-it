@@ -10,6 +10,7 @@ import { clip, runTool, ToolError, type Action } from "./tools.js";
 import type { Objective, Subtask, WorkerResult } from "./types.js";
 import { collectPatch } from "./workspace.js";
 import { SwarmError } from "./errors.js";
+import { allowedTools, type AgentTool, type RoleDef } from "./extensions.js";
 
 export interface WorkerOptions {
   id: string;
@@ -25,10 +26,17 @@ export interface WorkerOptions {
   commandTimeout: number;
   /** In single mode the one worker also sees the full subtask list as a checklist. */
   checklist?: Subtask[];
+  /** The project role for this subtask, if any. */
+  role?: RoleDef;
+  /** Extension tools (command and MCP). Filtered by the role's allowlist here. */
+  extraTools?: AgentTool[];
 }
 
 const KEEP_FULL_RESULTS = 6;
 const MAX_BAD_REPLIES = 3;
+/** The same call this many times in a row gets a warning; one more stops the worker. */
+export const REPEAT_WARN = 3;
+const BUILT_IN = ["list", "read", "search", "write", "edit", "run"];
 
 export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
   const dir = o.log.path("workers", o.id);
@@ -38,7 +46,22 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
   const gitFile = readFileSync(join(o.workspace, ".git"), "utf8");
 
   const canWrite = o.subtask.mode === "write";
-  const system = workerSystem({ canWrite, canRun: o.sandbox.canExec, maxSteps: o.maxSteps });
+  const allowedBuiltIn = new Set(allowedTools(BUILT_IN.map((name) => ({ name })), o.role).map((t) => t.name));
+  const extra = new Map(
+    allowedTools(o.extraTools ?? [], o.role)
+      .filter((t) => !t.needsSandbox || o.sandbox.canExec)
+      .map((t) => [t.name, t]),
+  );
+  const system = workerSystem({
+    canWrite,
+    canRun: o.sandbox.canExec,
+    maxSteps: o.maxSteps,
+    extra: [...extra.values()].map((t) => t.usage),
+    role: o.role,
+    builtIn: (name) => allowedBuiltIn.has(name),
+  });
+  let lastCall = "";
+  let repeats = 0;
   const messages: ChatMessage[] = [{ role: "user", content: briefing(o) }];
   let summary = "";
   let claims: string[] = [];
@@ -73,8 +96,21 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
         note({ step: steps, action });
         break;
       }
+      const key = JSON.stringify(action);
+      repeats = key === lastCall ? repeats + 1 : 1;
+      lastCall = key;
+      if (repeats > REPEAT_WARN) {
+        status = "failed";
+        error = `Stopped: the same ${action.tool} call ${repeats} times in a row.`;
+        note({ step: steps, action, stopped: "repeat" });
+        o.log.event("loop", { who: o.id, tool: action.tool, repeats });
+        break;
+      }
       let result: string;
       try {
+        if (BUILT_IN.includes(action.tool) && !allowedBuiltIn.has(action.tool)) {
+          throw new ToolError(`Your role does not allow the ${action.tool} tool.`);
+        }
         result = clip(
           await runTool(
             {
@@ -84,6 +120,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
               sandbox: o.sandbox,
               commandTimeout: o.commandTimeout,
               onExec: (command, exitCode) => o.log.event("exec", { who: o.id, command, exit_code: exitCode }),
+              extra,
             },
             action,
           ),
@@ -94,7 +131,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerResult> {
       }
       note({ step: steps, action, result: result.slice(0, 4000) });
       const left = o.maxSteps - steps;
-      const reminder = left <= 2 ? `\n\n(${left} steps left. Finish with "done" now.)` : "";
+      const repeatNote = repeats === REPEAT_WARN ? `\n\n(You made this exact call ${repeats} times. Repeating it again stops you. Try something else.)` : "";
+      const reminder = repeatNote + (left <= 2 ? `\n\n(${left} steps left. Finish with "done" now.)` : "");
       messages.push({ role: "user", content: `RESULT:\n${result}${reminder}` });
     }
   } catch (err) {

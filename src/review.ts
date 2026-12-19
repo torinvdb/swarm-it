@@ -31,16 +31,27 @@ export interface ReviewInput {
  * Blind review. Reviewers see the objective, the output and check results.
  * They never see worker transcripts or reasoning. Split verdicts go to an adjudicator.
  */
-export async function blindReview(input: ReviewInput, count: number, provider: Provider, meter: Meter, log: RunLog, round: number): Promise<ReviewOutcome> {
+export async function blindReview(
+  input: ReviewInput,
+  count: number,
+  provider: Provider,
+  meter: Meter,
+  log: RunLog,
+  round: number,
+  /** Project reviewer roles. Each replaces one default lens, in order. */
+  lenses: { name: string; instructions: string; provider?: Provider }[] = [],
+): Promise<ReviewOutcome> {
   const material = reviewMaterial(input);
+  const lensFor = (i: number) => lenses[i] ?? { name: "", instructions: LENSES[i % LENSES.length], provider: undefined };
   const reviews = await Promise.all(
     Array.from({ length: count }, async (_, i) => {
-      const name = `r${round}.${i + 1}`;
+      const lens = lensFor(i);
+      const name = `r${round}.${i + 1}${lens.name ? `-${lens.name}` : ""}`;
       const text = await callModel(
-        provider,
+        lens.provider ?? provider,
         meter,
         log,
-        { role: "reviewer", system: `${REVIEWER_SYSTEM}\n\n${LENSES[i % LENSES.length]}`, messages: [{ role: "user", content: material }], maxTokens: 8000 },
+        { role: "reviewer", system: `${REVIEWER_SYSTEM}\n\n${lens.instructions}`, messages: [{ role: "user", content: material }], maxTokens: 8000 },
         name,
       );
       return { reviewer: name, ...parseReview(extractJson(text)) } satisfies Review;

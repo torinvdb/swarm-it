@@ -58,6 +58,7 @@ const options = {
     rounds: { type: "integer", minimum: 1 },
     steps: { type: "integer", minimum: 1 },
     reviewers: { type: "integer", minimum: 0, maximum: 3 },
+    attempts: { type: "integer", minimum: 1, maximum: 5, description: "Candidates per write subtask; the one that passes the most checks is kept." },
     network: { type: "boolean" },
     sandbox: { type: "string", enum: ["auto", "docker", "none"] },
   },
@@ -72,6 +73,7 @@ const subtaskSchema = {
     mode: { type: "string", enum: ["read", "write"] },
     scope: { type: "array", items: str, description: "Paths this subtask may write. Empty means anywhere." },
     depends_on: { type: "array", items: str },
+    role: { type: "string", description: "A role from the project's .swarm-it/roles folder." },
   },
   required: ["title", "instructions"],
 };
@@ -120,7 +122,7 @@ export const TOOLS: Tool[] = [
           mode: report.plan.mode,
           width: report.plan.width,
           reason: report.plan.reason,
-          subtasks: report.plan.waves.flat().map((t) => ({ id: t.id, title: t.title, instructions: t.instructions, mode: t.mode, scope: t.scope, depends_on: t.dependsOn })),
+          subtasks: report.plan.waves.flat().map((t) => ({ id: t.id, title: t.title, instructions: t.instructions, mode: t.mode, scope: t.scope, depends_on: t.dependsOn, ...(t.role ? { role: t.role } : {}) })),
         },
       };
     },
@@ -322,6 +324,7 @@ const FLAG: Record<string, string> = {
   tokens: "tokens",
   minutes: "minutes",
   workers: "workers",
+  attempts: "attempts",
   rounds: "rounds",
   steps: "steps",
   reviewers: "reviewers",
@@ -345,7 +348,7 @@ function merge(base: Settings, opts: unknown): Settings {
   if (o.provider) flags.provider = o.provider as Settings["provider"];
   if (o.model) flags.model = String(o.model);
   if (o.base_url) flags.baseUrl = String(o.base_url);
-  for (const k of ["tokens", "minutes", "workers", "rounds", "steps", "reviewers"] as const) if (o[k] !== undefined) flags[k] = Number(o[k]);
+  for (const k of ["tokens", "minutes", "workers", "rounds", "steps", "reviewers", "attempts"] as const) if (o[k] !== undefined) flags[k] = Number(o[k]);
   if (o.network !== undefined) flags.network = Boolean(o.network);
   if (o.sandbox) flags.sandbox = o.sandbox as Settings["sandbox"];
   return loadSettings({ ...base, ...flags });
