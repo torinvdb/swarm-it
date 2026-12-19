@@ -1,0 +1,4 @@
+node_modules/
+dist/
+.swarm-it/
+.DS_Store

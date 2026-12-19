@@ -1,0 +1,30 @@
+{
+  "name": "swarm-it",
+  "version": "0.1.0",
+  "description": "Run a task with one agent or a sandboxed swarm, decided by the task, checked by blind review.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "swarm-it": "dist/src/cli.js"
+  },
+  "files": [
+    "dist/src",
+    "assets",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "media": "tsc -p tsconfig.json && node dist/scripts/media.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0"
+  }
+}

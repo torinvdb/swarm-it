@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>swarm-it replay</title>
+<style>
+  html, body { margin:0; height:100%; background:#04020c; overflow:hidden; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #controls { position:fixed; right:16px; bottom:16px; display:flex; gap:6px; opacity:.55; transition:opacity .2s; }
+  #controls:hover { opacity:1; }
+  button, select, label.file { background:#04020ccc; color:#7fe9ff; border:1px solid #1d6b80; border-radius:4px; padding:5px 9px; font:inherit; font-size:11px; cursor:pointer; }
+  label.file input { display:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="controls">
+  <select id="scenario" aria-label="Scenario">
+    <option value="swarm">swarm</option>
+    <option value="single">one agent</option>
+    <option value="fix">fix round</option>
+  </select>
+  <label class="file">open report.json<input type="file" id="file" accept=".json,application/json"></label>
+  <button id="play">pause</button>
+</div>
+<!--RUN-->
+<script>
+"use strict";
+const SAMPLES = {
+  swarm: { ask: "compare the three auth libraries in docs/ and recommend one", status: "met", reason: "End state met in round 1.",
+    tokens: { total: 412000, budget: 1000000 },
+    rounds: [{ round: 1, plan: { mode: "swarm", width: 3, reason: "3 independent subtasks. Width 3 because 3 subtasks can run at once." },
+      workers: [{ id: "r1-s1", status: "done", files: [] }, { id: "r1-s2", status: "done", files: [] }, { id: "r1-s3", status: "done", files: [] }],
+      conflicts: [], checks: [{ id: "c1", status: "pass" }, { id: "c2", status: "skipped" }], review: { verdict: "pass", adjudicated: false, faults: [] }, met: true }] },
+  single: { ask: "make the failing tests in src/date pass", status: "met", reason: "End state met in round 1.",
+    tokens: { total: 158000, budget: 1000000 },
+    rounds: [{ round: 1, plan: { mode: "single", width: 1, reason: "Every subtask depends on the one before it." },
+      workers: [{ id: "r1-main", status: "done", files: ["src/date/parse.ts"] }],
+      conflicts: [], checks: [{ id: "c1", status: "pass" }], review: { verdict: "pass", adjudicated: false, faults: [] }, met: true }] },
+  fix: { ask: "add input validation to the signup handler, with tests", status: "met", reason: "End state met in round 2.",
+    tokens: { total: 534000, budget: 1000000 },
+    rounds: [
+      { round: 1, plan: { mode: "swarm", width: 2, reason: "2 independent subtasks with disjoint files." },
+        workers: [{ id: "r1-s1", status: "done", files: ["src/signup.ts"] }, { id: "r1-s2", status: "done", files: ["test/signup.test.ts"] }],
+        conflicts: [], checks: [{ id: "c1", status: "fail" }, { id: "c2", status: "pass" }],
+        review: { verdict: "fail", adjudicated: true, faults: [{ severity: "blocker", claim: "empty email is accepted" }] }, met: false },
+      { round: 2, plan: { mode: "single", width: 1, reason: "The planner found one subtask." },
+        workers: [{ id: "r2-f1", status: "done", files: ["src/signup.ts"] }],
+        conflicts: [], checks: [{ id: "c1", status: "pass" }, { id: "c2", status: "pass" }], review: { verdict: "pass", adjudicated: false, faults: [] }, met: true }] },
+};
+
+
+// ---------- palette ----------
+const COL = { cyan: "#2ee6ff", magenta: "#ff3dd8", green: "#3dffa0", red: "#ff4d6a", gold: "#ffd23d", text: "#d9f6ff", dim: "#5a6b8c", bg: "#04020c" };
+const LANES = [COL.green, COL.gold, COL.cyan, COL.magenta, "#9b8cff", "#ff9a3d"];
+
+// ---------- layout, in a fixed 1600 x 900 virtual space ----------
+const VW = 1600, VH = 900, MID = 430;
+const P = { task: [120, MID], objective: [320, MID], decide: [530, MID], merge: [1080, MID], checks: [1270, MID - 110], review: [1270, MID + 110], done: [1460, MID] };
+const WX = 800;
+const laneY = (i, n) => MID + (i - (n - 1) / 2) * Math.min(130, 520 / Math.max(1, n - 1 || 1));
+const FIX_Y = 740;
+
+// ---------- math ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const smooth = (v) => { v = clamp(v); return v * v * v * (v * (v * 6 - 15) + 10); };
+const fade = (t, start, dur, inT = 0.35, outT = 0.35) => clamp((t - start) / inT) * clamp((start + dur - t) / outT);
+
+/** A grid-aligned path with rounded corners, sampled to a dense polyline with arc lengths. */
+function route(points, radius = 18) {
+  const out = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const [ax, ay] = points[i - 1], [bx, by] = points[i], [cx, cy] = points[i + 1];
+    const l1 = Math.hypot(bx - ax, by - ay), l2 = Math.hypot(cx - bx, cy - by);
+    const r = Math.min(radius, l1 / 2, l2 / 2);
+    const p1 = [bx - ((bx - ax) / l1) * r, by - ((by - ay) / l1) * r];
+    const p2 = [bx + ((cx - bx) / l2) * r, by + ((cy - by) / l2) * r];
+    out.push(p1);
+    for (let k = 1; k < 8; k++) { const t = k / 8, u = 1 - t; out.push([u * u * p1[0] + 2 * u * t * bx + t * t * p2[0], u * u * p1[1] + 2 * u * t * by + t * t * p2[1]]); }
+    out.push(p2);
+  }
+  out.push(points[points.length - 1]);
+  const pts = [], len = [0];
+  for (let i = 0; i < out.length; i++) {
+    pts.push(out[i]);
+    if (i) len.push(len[i - 1] + Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1]));
+  }
+  return { pts, len, total: len[len.length - 1] };
+}
+function at(r, d) {
+  d = clamp(d, 0, r.total);
+  let i = 1; while (i < r.len.length - 1 && r.len[i] < d) i++;
+  const s = r.len[i] - r.len[i - 1] || 1, k = (d - r.len[i - 1]) / s;
+  return [r.pts[i - 1][0] + (r.pts[i][0] - r.pts[i - 1][0]) * k, r.pts[i - 1][1] + (r.pts[i][1] - r.pts[i - 1][1]) * k, i];
+}
+
+// ---------- canvas ----------
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+let scale = 1, ox = 0, oy = 0, DPR = 1, W = 0, H = 0;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  scale = Math.min(W / VW, H / VH); ox = (W - VW * scale) / 2; oy = (H - VH * scale) / 2;
+}
+addEventListener("resize", resize); resize();
+
+function withGlow(color, blur, fn) { ctx.save(); ctx.shadowColor = color; ctx.shadowBlur = blur * scale * DPR; fn(); ctx.restore(); }
+
+function text(str, x, y, { size = 14, color = COL.text, align = "center", weight = 400, alpha = 1, spacing = 0 } = {}) {
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = "middle";
+  ctx.font = `${weight} ${size}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = `${spacing}px`;
+  ctx.fillText(str, x, y); ctx.restore();
+}
+
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+
+function background(time) {
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, VW, VH);
+  const g = ctx.createRadialGradient(VW / 2, MID, 50, VW / 2, MID, 900);
+  g.addColorStop(0, "#0d0a2a"); g.addColorStop(1, COL.bg);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= VW; x += 40) { ctx.strokeStyle = x % 200 === 0 ? "rgba(46,230,255,0.09)" : "rgba(46,230,255,0.035)"; ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, VH); ctx.stroke(); }
+  for (let y = 0; y <= VH; y += 40) { ctx.strokeStyle = y % 200 === 0 ? "rgba(46,230,255,0.09)" : "rgba(46,230,255,0.035)"; ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(VW, y + 0.5); ctx.stroke(); }
+  // slow scan band
+  const sy = ((time * 60) % (VH + 200)) - 100;
+  const sg = ctx.createLinearGradient(0, sy - 100, 0, sy + 100);
+  sg.addColorStop(0, "rgba(46,230,255,0)"); sg.addColorStop(0.5, "rgba(46,230,255,0.035)"); sg.addColorStop(1, "rgba(46,230,255,0)");
+  ctx.fillStyle = sg; ctx.fillRect(0, sy - 100, VW, 200);
+}
+
+/** A station: rounded square, one word on top, one technical line under it. */
+function station([x, y], title, detail, color, on, w = 128, h = 60) {
+  const a = 0.35 + 0.65 * on;
+  ctx.save(); ctx.globalAlpha = a;
+  roundRect(x - w / 2, y - h / 2, w, h, 10);
+  ctx.fillStyle = "rgba(4,2,12,0.9)"; ctx.fill();
+  withGlow(color, 14 * on, () => { ctx.strokeStyle = color; ctx.lineWidth = 1.5 + on; roundRect(x - w / 2, y - h / 2, w, h, 10); ctx.stroke(); });
+  ctx.restore();
+  text(title, x, y - 9, { size: 14, weight: 700, color, alpha: a, spacing: 2 });
+  if (detail) text(detail, x, y + 12, { size: 11, color: COL.text, alpha: 0.45 + 0.4 * on });
+}
+
+/** A light trail along a route. Traversed part stays as a faint line; the last stretch glows; the head is a bright point. */
+function trail(r, p, color, { alpha = 1, head = true, tail = 140 } = {}) {
+  if (p <= 0) return;
+  const d = r.total * clamp(p);
+  const [hx, hy, idx] = at(r, d);
+  ctx.save(); ctx.globalAlpha = alpha; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.strokeStyle = color; ctx.globalAlpha = alpha * 0.5; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(r.pts[0][0], r.pts[0][1]);
+  for (let i = 1; i < idx; i++) ctx.lineTo(r.pts[i][0], r.pts[i][1]);
+  ctx.lineTo(hx, hy); ctx.stroke();
+  if (head && p < 1) {
+    const steps = 18;
+    for (let s = 0; s < steps; s++) {
+      const d0 = d - tail * (1 - s / steps), d1 = d - tail * (1 - (s + 1) / steps);
+      if (d1 <= 0) continue;
+      const a0 = at(r, Math.max(0, d0)), a1 = at(r, d1);
+      ctx.globalAlpha = alpha * (s + 1) / steps; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(a0[0], a0[1]); ctx.lineTo(a1[0], a1[1]); ctx.stroke();
+    }
+    withGlow(color, 18, () => { ctx.globalAlpha = alpha; ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(hx, hy, 4.5, 0, Math.PI * 2); ctx.fill(); });
+  }
+  ctx.restore();
+}
+
+// ---------- timeline ----------
+function buildTimeline(run) {
+  const segs = []; let t = 0;
+  const add = (kind, dur, data = {}) => { segs.push({ kind, start: t, dur, ...data }); t += dur; };
+  add("task", 1.6); add("objective", 2.0);
+  run.rounds.forEach((r, ri) => {
+    const n = Math.min(Math.max(r.workers.length, 1), 6);
+    add("decide", 1.8, { r, n }); add("dispatch", 1.8, { r, n }); add("work", 2.6, { r, n }); add("return", 1.8, { r, n });
+    add("merge", 1.4, { r, n }); add("checks", 1.8, { r, n }); add("review", 2.2, { r, n });
+    add(r.met || ri === run.rounds.length - 1 ? "result" : "fix", 2.4, { r, n });
+  });
+  add("hold", 2.5);
+  return { segs, total: t };
+}
+
+const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+const checkLine = (r) => r.checks.map((c) => `${c.id} ${c.status === "pass" ? "ok" : c.status === "fail" ? "FAIL" : "skip"}`).join("  ");
+
+/** Headline (a few words) and one technical line per stage. */
+function captionFor(seg, run) {
+  const r = seg.r, round = r ? `R${r.round}  ` : "";
+  switch (seg.kind) {
+    case "task": return ["Task", `swarm-it run "${(run.ask || "").slice(0, 60)}${(run.ask || "").length > 60 ? "..." : ""}"`];
+    case "objective": return ["Make it measurable", "goal + end state + checks + budget, confirmed before work"];
+    case "decide": return [round + (r.plan.mode === "single" ? "One agent" : `Swarm x${r.plan.width}`), r.plan.mode === "single" ? "chained or small: parallel agents would cost more and do worse" : "independent subtasks, disjoint write scopes"];
+    case "dispatch": return [round + "Fan out", "one git worktree per worker, secrets and .git excluded"];
+    case "work": return [round + "Work in sandboxes", "docker run --network none --read-only --cap-drop ALL"];
+    case "return": return [round + "Return patches", "git diff --binary. Transcripts stay behind."];
+    case "merge": return [round + "Merge", `git apply --3way  ${r.conflicts.length} conflicts`];
+    case "checks": return [round + "Check", checkLine(r) || "no command checks"];
+    case "review": return [round + "Blind review", r.review ? (r.review.adjudicated ? `reviewers split, adjudicator: ${r.review.verdict}` : `objective + diff only: ${r.review.verdict}`) : "skipped"];
+    case "fix": return [round + "Not met", `${(r.review?.faults || []).length || "failed"} faults -> next round's plan`];
+    case "result": return [run.status === "met" ? "End state met" : run.status === "budget_exhausted" ? "Budget spent" : "Not met", `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
+    default: return [run.status === "met" ? "End state met" : "Stopped", `${fmtTok(run.tokens?.total || 0)} tokens  ${run.rounds.length} round${run.rounds.length > 1 ? "s" : ""}`];
+  }
+}
+
+// ---------- state ----------
+let RUN = null, TL = null, T = 0, playing = true;
+const routes = {};
+function setRun(run) { RUN = run; TL = buildTimeline(run); T = 0; }
+
+const R = (key, pts) => routes[key] || (routes[key] = route(pts));
+
+// ---------- frame ----------
+function frame(time) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, W, H);
+  ctx.setTransform(DPR * scale, 0, 0, DPR * scale, DPR * ox, DPR * oy);
+  background(time);
+
+  const segs = TL.segs;
+  const active = segs.find((s) => T >= s.start && T < s.start + s.dur) || segs[segs.length - 1];
+  const prog = (s) => (s ? clamp((T - s.start) / s.dur) : 0);
+  const find = (kind, r) => segs.find((s) => s.kind === kind && (r === undefined || s.r === r));
+  const lit = (s) => (s ? smooth((T - s.start) / 0.5) : 0);
+
+  // intro
+  const sTask = find("task"), sObj = find("objective");
+  trail(R("t-o", [P.task, P.objective]), smooth(prog(sTask) * 1.4 - 0.3), COL.text);
+  trail(R("o-d", [P.objective, P.decide]), smooth(prog(sObj) * 1.4 - 0.4), COL.cyan);
+
+  let on = { decide: 0, merge: 0, checks: 0, review: 0, done: 0 };
+  let doneColor = COL.green, doneTitle = "DONE", decideDetail = "1 or N", checksDetail = "exit 0", reviewDetail = "blind", mergeDetail = "git apply";
+  const rounds = RUN.rounds;
+  const curIdx = rounds.indexOf(active.r);
+
+  rounds.forEach((r, ri) => {
+    const sD = find("decide", r);
+    if (!sD || T < sD.start) return;
+    const past = curIdx > ri || (active.kind === "hold" && ri < rounds.length - 1);
+    const a = past ? 0.22 : 1;
+    const n = sD.n, workers = r.workers.slice(0, 6);
+    on.decide = Math.max(on.decide, lit(sD));
+    if (!past) decideDetail = r.plan.mode === "single" ? "1 agent" : `swarm x${r.plan.width}`;
+    const pDis = smooth(prog(find("dispatch", r))), pWork = prog(find("work", r)), pRet = smooth(prog(find("return", r)));
+
+    workers.forEach((w, i) => {
+      const y = laneY(i, n), ok = w.status === "done", col = ok ? LANES[i % LANES.length] : COL.red;
+      const stagger = (p) => clamp(p * 1.25 - i * 0.06);
+      trail(R(`dis-${n}-${i}`, [P.decide, [P.decide[0] + 90, P.decide[1]], [P.decide[0] + 90, y], [WX - 95, y]]), stagger(pDis), col, { alpha: a });
+      // sandbox frame and worker
+      const shown = smooth((pDis - 0.6) / 0.4);
+      // Earlier rounds keep only their faint trails; their boxes give way to the current round.
+      if (shown > 0 && !past) {
+        const s = shown;
+        ctx.save(); ctx.globalAlpha = a * s;
+        ctx.setLineDash([4, 5]); ctx.strokeStyle = "rgba(46,230,255,0.45)"; ctx.lineWidth = 1;
+        roundRect(WX - 95, y - 46, 190, 92, 8); ctx.stroke(); ctx.setLineDash([]);
+        ctx.restore();
+        text("net:none  ro-root", WX - 85, y - 36, { size: 9, color: COL.cyan, align: "left", alpha: 0.55 * a * s });
+        station([WX, y + 2], w.id.toUpperCase(), ok ? (w.files && w.files.length ? `${w.files.length} file${w.files.length > 1 ? "s" : ""} changed` : "read only") : w.status, col, (past ? 0.5 : s) * (0.6 + 0.4 * (pWork > 0 && pWork < 1 ? 0.5 + 0.5 * Math.sin(time * 5 + i) : 1)), 150, 54);
+        // progress bar
+        const bw = 120, pw = past ? 1 : clamp(pWork * (ok ? 1 : 0.6));
+        ctx.save(); ctx.globalAlpha = a * s;
+        ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(WX - bw / 2, y + 34, bw, 2);
+        withGlow(col, 8, () => { ctx.fillStyle = col; ctx.fillRect(WX - bw / 2, y + 34, bw * pw, 2); });
+        ctx.restore();
+      }
+      if (ok) trail(R(`ret-${n}-${i}`, [[WX + 95, y], [P.merge[0] - 110, y], [P.merge[0] - 110, P.merge[1]], P.merge]), stagger(pRet), col, { alpha: a });
+    });
+
+    const sM = find("merge", r), sC = find("checks", r), sRv = find("review", r);
+    if (sM && T >= sM.start) { on.merge = Math.max(on.merge, lit(sM)); if (!past) mergeDetail = `${r.conflicts.length} conflicts`; }
+    if (sC && T >= sC.start) {
+      on.checks = Math.max(on.checks, lit(sC));
+      trail(R("m-c", [P.merge, [P.merge[0] + 90, P.merge[1]], [P.merge[0] + 90, P.checks[1]], [P.checks[0] - 64, P.checks[1]]]), smooth(prog(sC) * 1.6), COL.gold, { alpha: a });
+      if (!past) {
+        checksDetail = "";
+        // check lamps under the station
+        r.checks.forEach((c, k) => {
+          const lx = P.checks[0] - (r.checks.length - 1) * 11 + k * 22, ly = P.checks[1] - 52;
+          const pk = smooth((prog(sC) - 0.45 - k * 0.12) / 0.25);
+          const col = c.status === "pass" ? COL.green : c.status === "fail" ? COL.red : COL.dim;
+          ctx.save(); ctx.globalAlpha = 0.25 + 0.75 * pk;
+          withGlow(col, 12 * pk, () => { ctx.fillStyle = pk > 0.01 ? col : "#1a2238"; roundRect(lx - 7, ly - 7, 14, 14, 3); ctx.fill(); });
+          ctx.restore();
+          text(c.id, lx, ly - 16, { size: 9, color: COL.text, alpha: 0.5 });
+        });
+      }
+    }
+    if (sRv && T >= sRv.start) {
+      on.review = Math.max(on.review, lit(sRv));
+      const pr = prog(sRv);
+      trail(R("m-r", [P.merge, [P.merge[0] + 90, P.merge[1]], [P.merge[0] + 90, P.review[1]], [P.review[0] - 64, P.review[1]]]), smooth(pr * 1.6), COL.magenta, { alpha: a });
+      if (!past && r.review) {
+        reviewDetail = r.review.verdict === "pass" ? "pass" : "fail";
+        // reviewers orbit the station; a split brings in the adjudicator
+        const rv = r.review.adjudicated ? [COL.magenta, COL.red, COL.gold] : [COL.magenta, COL.magenta];
+        rv.forEach((col, k) => {
+          const appear = smooth((pr - 0.25 - k * 0.15) / 0.3);
+          if (appear <= 0) return;
+          const ang = time * 1.4 + (k * Math.PI * 2) / rv.length;
+          const x = P.review[0] + Math.cos(ang) * 84, y = P.review[1] + Math.sin(ang) * 46;
+          withGlow(col, 14, () => { ctx.globalAlpha = appear; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; });
+        });
+      }
+    }
+    const sF = find("fix", r);
+    if (sF && T >= sF.start) {
+      trail(R("fix", [[P.review[0], P.review[1] + 30], [P.review[0], FIX_Y], [P.decide[0], FIX_Y], [P.decide[0], P.decide[1] + 30]]), smooth(prog(sF)), COL.red, { alpha: past ? 0.35 : 1 });
+      text("fix round", (P.review[0] + P.decide[0]) / 2, FIX_Y - 14, { size: 11, color: COL.red, alpha: 0.7 * smooth(prog(sF) * 2) });
+    }
+    const sRes = find("result", r);
+    if (sRes && T >= sRes.start) {
+      const pr = smooth(prog(sRes) * 1.5);
+      trail(R("c-d", [[P.checks[0] + 64, P.checks[1]], [P.done[0] - 90, P.checks[1]], [P.done[0] - 90, P.done[1]], [P.done[0] - 64, P.done[1]]]), pr, COL.gold);
+      trail(R("r-d", [[P.review[0] + 64, P.review[1]], [P.done[0] - 90, P.review[1]], [P.done[0] - 90, P.done[1]], [P.done[0] - 64, P.done[1]]]), pr, COL.magenta);
+      on.done = smooth(prog(sRes) * 2 - 0.9);
+      if (RUN.status !== "met") { doneColor = COL.red; doneTitle = "STOP"; }
+    }
+  });
+
+  station(P.task, "TASK", "any ask", COL.text, smooth(prog(sTask) * 3));
+  station(P.objective, "OBJECTIVE", "checks + budget", COL.cyan, smooth(prog(sObj) * 2 - 0.4));
+  station(P.decide, "DECIDE", decideDetail, COL.magenta, on.decide);
+  station(P.merge, "MERGE", mergeDetail, COL.cyan, on.merge);
+  station(P.checks, "CHECKS", checksDetail, COL.gold, on.checks);
+  station(P.review, "REVIEW", reviewDetail, COL.magenta, on.review);
+  station(P.done, doneTitle, RUN.status === "met" ? "met" : "budget / rounds", doneColor, on.done);
+  if (on.done > 0.5 && RUN.status === "met") {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3);
+    withGlow(COL.green, 30, () => { ctx.globalAlpha = 0.25 * pulse * on.done; ctx.strokeStyle = COL.green; ctx.lineWidth = 2; roundRect(P.done[0] - 74, P.done[1] - 40, 148, 80, 14); ctx.stroke(); ctx.globalAlpha = 1; });
+  }
+
+  // header
+  text("SWARM-IT", 40, 46, { size: 20, weight: 700, color: COL.cyan, align: "left", spacing: 6 });
+  text(RUN.ask ? (RUN.ask.length > 90 ? RUN.ask.slice(0, 87) + "..." : RUN.ask) : "", 40, 74, { size: 12, color: COL.text, align: "left", alpha: 0.55 });
+
+  // caption: crossfades between stages
+  const [head, detail] = captionFor(active, RUN);
+  const ca = active.kind === "hold" ? 1 : fade(T, active.start, active.dur, 0.3, 0.25);
+  text(head.toUpperCase(), VW / 2, VH - 92, { size: 18, weight: 700, color: COL.magenta, alpha: ca, spacing: 4 });
+  text(detail, VW / 2, VH - 64, { size: 13, color: COL.text, alpha: 0.8 * ca });
+
+  // token meter, paced over the timeline
+  const tok = RUN.tokens || { total: 0, budget: 1 };
+  const used = tok.total * smooth(clamp(T / Math.max(1, TL.total - 2.5)));
+  ctx.fillStyle = "rgba(255,255,255,0.08)"; ctx.fillRect(40, VH - 40, 240, 2);
+  withGlow(COL.cyan, 8, () => { ctx.fillStyle = COL.cyan; ctx.fillRect(40, VH - 40, 240 * clamp(used / (tok.budget || 1)), 2); });
+  text(`${fmtTok(Math.round(used))} / ${fmtTok(tok.budget || 0)} tokens`, 40, VH - 56, { size: 11, color: COL.text, align: "left", alpha: 0.55 });
+}
+
+// ---------- loop and controls ----------
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (playing) { T += dt; if (T > TL.total) T = 0; }
+  frame(now / 1000);
+  requestAnimationFrame(tick);
+}
+
+const sel = document.getElementById("scenario");
+const playBtn = document.getElementById("play");
+sel.addEventListener("change", () => setRun(SAMPLES[sel.value]));
+playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "pause" : "play"; });
+addEventListener("keydown", (e) => { if (e.code === "Space") { e.preventDefault(); playBtn.click(); } });
+function loadFile(file) {
+  file.text().then((txt) => {
+    try { const r = JSON.parse(txt); if (!Array.isArray(r.rounds)) throw new Error("not a swarm-it report.json"); setRun(r); sel.value = ""; }
+    catch (err) { alert(String(err.message || err)); }
+  });
+}
+document.getElementById("file").addEventListener("change", (e) => e.target.files[0] && loadFile(e.target.files[0]));
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
+
+// ?scenario=fix&t=12 opens a sample paused at a given second (used for screenshots).
+const params = new URLSearchParams(location.search);
+if (window.SWARM_RUN) { setRun(window.SWARM_RUN); sel.value = ""; } else setRun(SAMPLES[params.get("scenario")] || SAMPLES.swarm);
+if (params.has("scenario")) sel.value = params.get("scenario");
+if (params.has("t")) { T = Number(params.get("t")) || 0; playing = false; playBtn.textContent = "play"; }
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
