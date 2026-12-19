@@ -6,6 +6,8 @@ Hand a task to a swarm of sandboxed agents from the agent you already use. swarm
 
 Runs on your machine. No server, no account, no runtime dependencies. It works with any model: Anthropic, OpenAI, or a local Ollama or LM Studio.
 
+<p align="center"><img src="docs/media/overview.svg" alt="Task, plan one or N agents, run them sandboxed, check with tests and blind review, get a branch ready to merge" width="100%"></p>
+
 ## Clone and go
 
 ```bash
