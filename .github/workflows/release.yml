@@ -165,6 +165,11 @@ jobs:
           if curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.torinvdb/swarm-it&version=${version}" | grep -q "\"version\":\"${version}\""; then
             echo "already listed"
           else
+            for i in $(seq 1 30); do
+              npm view "swarm-it@${version}" version >/dev/null 2>&1 && break
+              echo "waiting for swarm-it@${version} on npm ($i/30)"
+              sleep 10
+            done
             ./mcp-publisher publish
           fi
 
