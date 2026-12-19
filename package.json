@@ -40,7 +40,9 @@
     "prepare": "tsc -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "media": "tsc -p tsconfig.json && node dist/scripts/media.js"
+    "media": "tsc -p tsconfig.json && node dist/scripts/media.js",
+    "version": "node scripts/sync-version.mjs && git add server.json plugin/.claude-plugin/plugin.json",
+    "release": "npm version"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

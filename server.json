@@ -13,11 +13,29 @@
       "registryType": "npm",
       "identifier": "swarm-it",
       "version": "0.1.0",
-      "transport": { "type": "stdio" },
-      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
       "environmentVariables": [
-        { "name": "ANTHROPIC_API_KEY", "description": "Anthropic key. Or use OPENAI_API_KEY, a local Ollama or LM Studio, or SWARM_IT_PROVIDER=offline.", "isRequired": false, "isSecret": true, "format": "string" },
-        { "name": "SWARM_IT_PROVIDER", "description": "anthropic, openai, ollama, lmstudio or offline. Detected when unset.", "isRequired": false, "format": "string" }
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "description": "Anthropic key. Or use OPENAI_API_KEY, a local Ollama or LM Studio, or SWARM_IT_PROVIDER=offline.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "SWARM_IT_PROVIDER",
+          "description": "anthropic, openai, ollama, lmstudio or offline. Detected when unset.",
+          "isRequired": false,
+          "format": "string"
+        }
       ]
     }
   ]
