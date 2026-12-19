@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { SwarmError } from "./errors.js";
 import type { Settings } from "./config.js";
-import { McpClient } from "./mcp-client.js";
+import { McpClient, McpTimeout } from "./mcp-client.js";
+import type { EffectLedger } from "./effects.js";
 import type { Sandbox } from "./sandbox.js";
 
 /**
@@ -149,7 +150,7 @@ export interface AgentTool {
   usage: string;
   /** Command tools need a sandbox. */
   needsSandbox: boolean;
-  call(args: Record<string, unknown>, ctx: { root: string; sandbox: Sandbox; timeoutSec: number }): Promise<string>;
+  call(args: Record<string, unknown>, ctx: { root: string; sandbox: Sandbox; timeoutSec: number; readOnly?: boolean; signal?: AbortSignal }): Promise<string>;
 }
 
 /** Command tools from settings. Each runs its fixed command in the sandbox; arguments only arrive as ARG_<NAME>. */
@@ -165,20 +166,33 @@ export function commandTools(defs: Record<string, CommandToolDef>): AgentTool[] 
       async call(args, ctx) {
         if (!ctx.sandbox.canExec) throw new Error(`Tool ${name} needs a sandbox and none is available.`);
         const exports = argNames.map((a) => `export ARG_${a.toUpperCase()}=${shellQuote(stringify(args[a]))}`);
-        const res = await ctx.sandbox.exec(ctx.root, [...exports, def.command].join("; "), ctx.timeoutSec);
+        const res = await ctx.sandbox.exec(ctx.root, [...exports, def.command].join("; "), ctx.timeoutSec, { readOnly: ctx.readOnly, signal: ctx.signal });
         return `${res.timedOut ? `timed out after ${ctx.timeoutSec}s` : `exit ${res.exitCode}`}\n${res.output}`;
       },
     };
   });
 }
 
+export interface McpToolOptions {
+  /** server/tool or server/* entries the person allowed to make changes. Everything else that is not read-only is refused. */
+  allowEffects?: string[];
+  /** Write-ahead record of calls that change things. Required for any allowed effect. */
+  ledger?: EffectLedger;
+  /** Folder the servers start in. */
+  cwd?: string;
+}
+
+export function effectAllowed(server: string, tool: string, allow: string[] = []): boolean {
+  return allow.includes(`${server}/${tool}`) || allow.includes(`${server}/*`);
+}
+
 /** Start each MCP server and wrap its allowed tools. Close the returned clients when the run ends. */
-export async function mcpTools(defs: Record<string, McpServerDef>): Promise<{ tools: AgentTool[]; clients: McpClient[] }> {
+export async function mcpTools(defs: Record<string, McpServerDef>, opts: McpToolOptions = {}): Promise<{ tools: AgentTool[]; clients: McpClient[] }> {
   const clients: McpClient[] = [];
   const tools: AgentTool[] = [];
   try {
     for (const [server, def] of Object.entries(defs)) {
-      const client = new McpClient(server, def);
+      const client = new McpClient(server, def, opts.cwd);
       clients.push(client);
       await client.start();
       const listed = await client.listTools();
@@ -190,11 +204,27 @@ export async function mcpTools(defs: Record<string, McpServerDef>): Promise<{ to
       for (const t of listed.filter((l) => allowAll || def.tools.includes(l.name))) {
         const name = `mcp__${server}__${t.name}`;
         const props = Object.keys((t.inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+        const effect = !t.readOnly;
+        if (effect && !effectAllowed(server, t.name, opts.allowEffects)) continue; // default deny: never offered
         tools.push({
           name,
-          usage: `{"tool": "${name}", "args": {${props.map((p) => `"${p}": ...`).join(", ")}}}  ${(t.description ?? "").split("\n")[0].slice(0, 200)}`,
+          usage: `{"tool": "${name}", "args": {${props.map((p) => `"${p}": ...`).join(", ")}}}  ${(t.description ?? "").split("\n")[0].slice(0, 200)}${effect ? " (changes things outside the run; each input runs at most once)" : ""}`,
           needsSandbox: false,
-          call: (args) => client.callTool(t.name, (args.args as Record<string, unknown> | undefined) ?? {}),
+          call: async (args, ctx) => {
+            const input = (args.args as Record<string, unknown> | undefined) ?? {};
+            if (!effect) return client.callTool(t.name, input, ctx.signal);
+            if (!opts.ledger) throw new Error(`${server}/${t.name} changes things and this run has no effect record.`);
+            const key = opts.ledger.begin(server, t.name, input);
+            try {
+              const out = await client.callTool(t.name, input, ctx.signal);
+              opts.ledger.end(key, out.startsWith("ERROR:") ? "error" : "ok");
+              return out;
+            } catch (err) {
+              const unknown = !(err instanceof McpTimeout) || err.sent;
+              opts.ledger.end(key, unknown ? "unknown" : "error", (err as Error).message);
+              throw err;
+            }
+          },
         });
       }
     }

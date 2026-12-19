@@ -57,35 +57,55 @@ tool_timeout_sec = 120
 
 ### Local only
 
-The MCP server is `swarm-it mcp`, a process your harness starts on your machine and talks to over stdin and stdout. It opens no port and calls no swarm-it service. It has no npm dependencies; it is plain Node. Runs, patches and logs stay in `.swarm-it/` in your project. The only outbound traffic is to the model provider you configure, and none at all with `ollama`, `lmstudio` or `offline`.
+The MCP server is `swarm-it mcp`, a process your harness starts on your machine and talks to over stdin and stdout. It opens no port and calls no swarm-it service. It has no npm dependencies; it is plain Node. Runs, patches and logs stay in `.swarm-it/` in your project. The only outbound traffic is to the model provider you configure (and a sandbox image pull if the image is missing), and none at all with `ollama`, `lmstudio` or `offline`.
+
+To make that a rule rather than a setting, start it with `swarm-it mcp --local-only`: every run then refuses remote models, URL and git targets, image pulls, telemetry, host MCP servers and agent network, and the local model servers are reached without following redirects.
 
 ### Other clients
 
 Any MCP client that starts a stdio server works. The server speaks the stateless 2026-07-28 revision (`server/discover`, per-request `_meta`) and the older `initialize` handshake (2025-03-26 to 2025-11-25). Logs go to stderr.
 
-Model and sandbox settings come from the same places as the CLI: environment variables (`SWARM_IT_PROVIDER`, `ANTHROPIC_API_KEY`, ...) and `.swarm-it.json` in the folder the server starts in. Each `swarm_start` call can override them with `options`.
+Model and sandbox settings come from the same places as the CLI: flags on `swarm-it mcp`, environment variables (`SWARM_IT_PROVIDER`, `ANTHROPIC_API_KEY`, ...) and `.swarm-it.json` in the folder the server starts in. Each call can override them with `options`. The authority settings (`--mcp`, `--network`, `--allow-effect`, `--otlp`) come only from flags or the environment, never from `.swarm-it.json`.
 
 ## The flow
 
 ```
-swarm_plan  ->  (edit objective / subtasks)  ->  swarm_start  ->  swarm_status (wait)  ->  swarm_result  ->  swarm_apply branch
+swarm_preflight  ->  user approves the routes  ->  swarm_plan (grant)  ->  swarm_start (grant, plan_id)
+  ->  swarm_status (wait)  ->  swarm_result  ->  swarm_apply (full run id, branch)
 ```
 
 | Tool | Input | Returns |
 | --- | --- | --- |
-| `swarm_plan` | `task`, `target`, `options` | `objective` and `plan.subtasks`, in the shape `swarm_start` takes |
-| `swarm_start` | `task` or `objective`, optional `subtasks`, `target`, `options` | `run` id, at once |
+| `swarm_preflight` | `target`, `options` | `routes`, `grant` and a `summary` to show the user. Starts nothing and calls nothing |
+| `swarm_plan` | `task`, `target`, `grant`, `options` | `plan_id`, `objective` and `plan.subtasks`, in the shape `swarm_start` takes |
+| `swarm_start` | `grant`, and `task`, `objective` or `plan_id`; optional `subtasks`, `target`, `options` | `run` id, at once |
 | `swarm_status` | `run`, `wait_seconds` (0 to 50) | `state`: running, done, cancelled, crashed. Also `status`, `stage`, `round`, `workers`, `tokens` |
 | `swarm_result` | `run`, `include_patch` | Handoff bundle, below |
-| `swarm_apply` | `run`, `branch`, `base`, `to`, `check` | Branch, commit and changed files |
-| `swarm_cancel` | `run` | Final state. Stops the process and removes its containers |
+| `swarm_apply` | full `run` id and one of `branch`, `working_tree`, `export`; optional `base`, `to`, `check`, `reverify` | Branch, commit and changed files, or the export file |
+| `swarm_cancel` | full `run` id | Final state, once the run has stopped and its containers are gone, or what still needs cleaning up |
 | `swarm_runs` | | All runs with state and status |
+
+### Approval and the grant
+
+`swarm_preflight` lists every route a run with these options may use: model servers, local model probes, the sandbox image pull, MCP servers on the host, agent network, telemetry. Show its `summary` to the user and get a yes before going on. The `grant` is a hash of that list. `swarm_plan` and `swarm_start` refuse without it, and a run refuses to start if its routes no longer hash to it (for example because the options or `.swarm-it.json` changed). A grant approves exactly one list; it is not a session token.
+
+### Run an approved plan
+
+`swarm_plan` writes an approval: the objective, the subtasks, the plan, the budget and the settings that matter. `swarm_start` with `plan_id` runs exactly that, with no new planning calls, and refuses if the target's files, the budget or those settings changed since. Edit-then-run still works the old way: pass the edited `objective` and `subtasks` to `swarm_start` instead.
+
+### Run ids
+
+Read-only tools (`swarm_status`, `swarm_result`) take a run id, a unique prefix, or nothing for the latest run. Tools that change something (`swarm_apply`, `swarm_cancel`, `plan_id`) need the full id. An ambiguous prefix is refused everywhere.
+
+### If the harness disconnects
+
+Runs started with `swarm_start` are separate processes. They keep going if the MCP server or the harness exits, and their results stay in `.swarm-it/`. Use `swarm_cancel` (or `swarm-it cancel <id>`) to stop one.
 
 Tools are listed in this order every time, so clients can cache the list.
 
 ### Delegate your own split
 
-When the harness has already decided how to split the work, pass `subtasks`. The planner model is skipped. swarm-it still orders the subtasks into waves by `depends_on`, keeps two writers off the same files, and caps width by budget.
+When the harness has already decided how to split the work, pass `subtasks`. The planner model is skipped. swarm-it still orders the subtasks into waves by `depends_on`, keeps two writers off the same files, and caps width by budget. Ids must be unique (case does not matter), use letters, digits, `-` or `_`, and every `depends_on` must name another subtask; otherwise the call is refused.
 
 ```json
 {
@@ -116,7 +136,7 @@ Pass an `objective` too, to fix the end state and checks yourself:
 }
 ```
 
-Checks with a `command` run in the sandbox. Checks without one are judged by the blind reviewers.
+Checks with a `command` run in the sandbox and are required unless they say `"required": false`. A run is `met` only when every required check ran and passed. Checks without a command are judged by the blind reviewers, and a run with only those can be `reviewed` at best. Files the check commands run are protected: workers cannot change them.
 
 ## Handoff bundle
 
@@ -124,8 +144,13 @@ Checks with a `command` run in the sandbox. Checks without one are judged by the
 
 | Field | Meaning |
 | --- | --- |
-| `format` | `swarm-it.handoff/1` |
-| `run`, `status`, `reason` | Outcome. `status` is `met`, `not_met`, `budget_exhausted`, `aborted`, `planned` or `failed` |
+| `format` | `swarm-it.handoff/2` |
+| `run`, `status`, `reason` | Outcome. `status` is `met`, `reviewed`, `not_met`, `partial`, `blocked`, `budget_exhausted`, `cancelled`, `aborted`, `planned`, `failed` or `simulated`. See the README for what each means |
+| `verification` | `level` (`verified`, `reviewed`, `unverified`, `failed`, `simulated`), the reasons, and how many required checks passed |
+| `deliverable` | True only for a met, verified run. `merge` lists delivery commands only then |
+| `contributions` | Each worker's outcome: `integrated`, `quarantined`, `conflict`, `empty`, `excluded`, `read` or `failed` |
+| `obligations` | Subtasks still open, and why |
+| `manifest` | Digest of `manifest.json`, the result tree and the patch hash |
 | `objective` | Goal, end state and checks used |
 | `targetCommit`, `targetDirty` | HEAD of the target repo when the run started, and whether it had uncommitted changes |
 | `changedFiles`, `patch`, `patchFile` | The work. `include_patch: false` or `--no-patch` leaves out the patch text |
@@ -133,15 +158,18 @@ Checks with a `command` run in the sandbox. Checks without one are judged by the
 | `checks` | Last round's check results |
 | `openFaults` | Review faults still open when the end state was not met. Feed them to your next step |
 | `ledger` | Every claim, tagged measured, estimated or guessed |
-| `merge` | Commands that merge the work back |
+| `merge` | Commands that deliver the work, when it is deliverable; otherwise an `--export` command to read it |
 
 ## Merge back
 
 `swarm_apply` with `branch` (CLI: `swarm-it apply <run> --branch <name>`):
 
-1. Starts a temporary worktree at `targetCommit`, the commit the run started from. Override with `base`.
-2. Applies the patch there with `git apply --3way` and commits it with your git config, so your signing setting applies.
-3. Removes the worktree. The new branch stays. Your checkout and working tree are not touched.
+1. Refuses unless the run is `met`, its manifest and patch hashes match, and the patch was made from a clean checkout at `targetCommit`.
+2. Builds the result in a temporary worktree at `targetCommit`, the commit the run started from, and compares every file with the tree the run verified.
+3. Only then commits it with your git config (so your signing setting applies) and creates the branch. With `check`, it stops before the commit and creates nothing.
+4. Removes the worktree. Your checkout and working tree are not touched.
+
+Running it again with the same branch is a no-op. A branch of that name with other content is refused. Applying onto another `base`, or a run made from a dirty checkout, needs `reverify`: the approved checks run again in the sandbox on the new result first.
 
 Merge the branch the usual way. Because it starts where the run started, git handles any commits you made since.
 
@@ -150,12 +178,13 @@ swarm-it apply 20261219-180501-ab12 --branch swarm-it/validation
 git merge swarm-it/validation
 ```
 
-Without `branch`, apply writes to the working tree, the same as `git apply`.
+`working_tree` writes the files into the folder instead. It refuses if the folder changed since the run (use `reverify`), and does nothing if the folder already has the result. `export` writes the patch to a file with a header that says how it was verified; it works for any run and delivers nothing.
 
 ## CLI only
 
 ```sh
-id=$(swarm-it start "make the date tests pass" --subtasks split.json)
+swarm-it preflight
+id=$(swarm-it start "make the date tests pass" --subtasks split.json --yes)
 swarm-it wait "$id" --timeout 1800 --json
 swarm-it handoff "$id" --json > handoff.json
 swarm-it apply "$id" --branch "swarm-it/$id"
@@ -176,11 +205,13 @@ swarm-it apply "$id" --branch "swarm-it/$id"
 | `plan` | `mode`, `width`, `subtasks`, `source` (`planner` or `harness`) |
 | `round` | `round`, `mode`, `width` |
 | `worker_start`, `worker_done` | `worker`, `status`, `files` |
-| `model_call` | Who called, tokens |
+| `model_attempt`, `model_call`, `model_unknown` | Each attempt, each finished call with tokens, and calls whose outcome is unknown |
 | `exec` | Sandboxed command and exit code |
 | `conflict` | A patch that did not merge |
 | `checks`, `review` | Results per round |
-| `round_done` | `met` |
+| `round_done` | `met`, `verification` |
+| `checkpoint` | `round`, `wave`, commit |
+| `excluded` | Paths a worker changed outside its scope or in protected files; they were dropped |
 | `finish` | `status`, `reason`, `tokens`, `seconds` |
 
 ## Instructions for the harness agent
@@ -193,9 +224,11 @@ Put this in `AGENTS.md` or `CLAUDE.md` so the agent knows when to hand work to s
 Use the swarm-it MCP tools for tasks that split into parts that do not depend on each other
 (several independent files, modules or research questions). Do sequential work yourself.
 
-1. swarm_plan, then check the objective's checks are real commands for this repo.
-2. swarm_start with the objective and, if you already know the split, your own subtasks.
-3. swarm_status with wait_seconds 50 until state is done.
-4. swarm_result. If status is met, swarm_apply with branch "swarm-it/<short-name>" and tell the user the branch.
-   If not met, read openFaults and decide whether to fix them yourself or start another run.
+1. swarm_preflight. Show the user its summary and ask before going on.
+2. swarm_plan with the grant, then check the objective's checks are real commands for this repo.
+3. swarm_start with the grant and plan_id (or the edited objective and your own subtasks).
+4. swarm_status with wait_seconds 50 until state is done.
+5. swarm_result. If status is met, swarm_apply with the full run id and branch "swarm-it/<short-name>",
+   and tell the user the branch. "reviewed" means nothing was executed: say so, do not call it done.
+   Otherwise read openFaults and obligations and decide whether to fix them yourself or start another run.
 ```

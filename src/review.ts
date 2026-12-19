@@ -17,7 +17,12 @@ export interface ReviewOutcome {
   faults: Fault[];
   reviews: Review[];
   adjudicated: boolean;
+  /** What reviewers saw was cut to fit. A pass on a truncated diff covers only what they saw. */
+  truncated: { patch: boolean; answer: boolean };
 }
+
+export const REVIEW_PATCH_CHARS = 60_000;
+export const REVIEW_ANSWER_CHARS = 30_000;
 
 export interface ReviewInput {
   objective: Objective;
@@ -42,6 +47,7 @@ export async function blindReview(
   lenses: { name: string; instructions: string; provider?: Provider }[] = [],
 ): Promise<ReviewOutcome> {
   const material = reviewMaterial(input);
+  const truncated = { patch: input.patch.length > REVIEW_PATCH_CHARS, answer: (input.answer?.length ?? 0) > REVIEW_ANSWER_CHARS };
   const lensFor = (i: number) => lenses[i] ?? { name: "", instructions: LENSES[i % LENSES.length], provider: undefined };
   const reviews = await Promise.all(
     Array.from({ length: count }, async (_, i) => {
@@ -60,7 +66,7 @@ export async function blindReview(
   const verdicts = new Set(reviews.map((r) => r.verdict));
   if (verdicts.size <= 1) {
     const verdict = reviews[0]?.verdict ?? "pass";
-    return { verdict, faults: dedupe(reviews.flatMap((r) => r.faults)), reviews, adjudicated: false };
+    return { verdict, faults: dedupe(reviews.flatMap((r) => r.faults)), reviews, adjudicated: false, truncated };
   }
   const reviewText = reviews.map((r) => `REVIEW ${r.reviewer}: ${JSON.stringify({ verdict: r.verdict, faults: r.faults })}`).join("\n\n");
   const text = await callModel(
@@ -71,7 +77,7 @@ export async function blindReview(
     `adjudicator${round}`,
   );
   const ruling = parseReview(extractJson(text));
-  return { verdict: ruling.verdict, faults: dedupe(ruling.faults), reviews: [...reviews, { reviewer: `adjudicator${round}`, ...ruling }], adjudicated: true };
+  return { verdict: ruling.verdict, faults: dedupe(ruling.faults), reviews: [...reviews, { reviewer: `adjudicator${round}`, ...ruling }], adjudicated: true, truncated };
 }
 
 function reviewMaterial(input: ReviewInput): string {
@@ -81,8 +87,8 @@ function reviewMaterial(input: ReviewInput): string {
     `END STATE: ${o.endState}`,
     `CHECKS:\n${o.checks.map((c) => `- ${c.id}: ${c.description}`).join("\n")}`,
     `CHECK RESULTS:\n${input.checks.map((c) => `- ${c.id}: ${c.status}${c.command ? ` ($ ${c.command}, exit ${c.exitCode ?? "n/a"})` : ""}${c.reason ? ` ${c.reason}` : ""}${c.output ? `\n${clip(c.output, 1500)}` : ""}`).join("\n")}`,
-    input.answer ? `ANSWER:\n${clip(input.answer, 30_000)}` : "",
-    `CHANGES (unified diff):\n${input.patch.trim() ? clip(input.patch, 60_000) : "(no file changes)"}`,
+    input.answer ? `ANSWER:\n${clip(input.answer, REVIEW_ANSWER_CHARS)}` : "",
+    `CHANGES (unified diff):\n${input.patch.trim() ? clip(input.patch, REVIEW_PATCH_CHARS) : "(no file changes)"}`,
     input.claims.length ? `CLAIMS BY THE AUTHORS (unverified, check them against the output):\n${input.claims.map((c) => `- ${c}`).join("\n")}` : "",
   ]
     .filter(Boolean)

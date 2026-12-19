@@ -41,11 +41,12 @@ test("front matter and role validation", () => {
   assert.throws(() => loadExtensions({ mcpServers: { gh: { command: "x", tools: [] } } }, tempDir(), tempDir()), /tools/);
 });
 
-test("planner roles: unknown roles fall back, harness roles must exist", () => {
+test("planner roles: known roles stick, unknown roles are refused", () => {
   const roles = [{ name: "tester", description: "tests" }];
-  const parsed = parseSubtasks({ subtasks: [{ title: "a", instructions: "a", role: "tester" }, { title: "b", instructions: "b", role: "wizard" }] }, roles);
+  const parsed = parseSubtasks({ subtasks: [{ title: "a", instructions: "a", role: "tester" }, { title: "b", instructions: "b" }] }, roles);
   assert.equal(parsed[0].role, "tester");
   assert.equal(parsed[1].role, undefined);
+  assert.throws(() => parseSubtasks({ subtasks: [{ title: "b", instructions: "b", role: "wizard" }] }, roles), /unknown role "wizard"/);
   const file = join(tempDir(), "subtasks.json");
   writeFileSync(file, JSON.stringify([{ title: "a", instructions: "a", role: "wizard" }]));
   assert.throws(() => loadSubtasks(file, roles), /unknown role "wizard"; roles are tester/);
@@ -72,7 +73,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.id === undefined) return;
   if (m.method === "initialize") return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "t", version: "1" } } });
   if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools: [
-    { name: "echo", description: "Echo text", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+    { name: "echo", description: "Echo text", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+    { name: "post", description: "Posts somewhere", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
     { name: "delete_all", description: "Dangerous", inputSchema: { type: "object" } } ] } });
   if (m.method === "tools/call") return send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "echo: " + m.params.arguments.text }] } });
   send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } });
@@ -87,6 +89,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     for (const c of clients) c.close();
   }
   await assert.rejects(mcpTools({ t: { command: process.execPath, args: [server], tools: ["nope"] } }), /no tool named nope/);
+  // A tool that may change things is only offered when the person allows that effect by name.
+  const hidden = await mcpTools({ t: { command: process.execPath, args: [server], tools: ["echo", "post"] } });
+  for (const c of hidden.clients) c.close();
+  assert.deepEqual(hidden.tools.map((t) => t.name), ["mcp__t__echo"]);
+  const allowed = await mcpTools({ t: { command: process.execPath, args: [server], tools: ["echo", "post"] } }, { allowEffects: ["t/post"] });
+  for (const c of allowed.clients) c.close();
+  assert.deepEqual(allowed.tools.map((t) => t.name), ["mcp__t__echo", "mcp__t__post"]);
 });
 
 test("roles, role allowlists and extension tools reach the worker", async () => {

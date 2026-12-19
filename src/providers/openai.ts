@@ -1,5 +1,5 @@
 import { SwarmError } from "../errors.js";
-import { estimateTokens, type Completion, type CompletionRequest, type Provider } from "./types.js";
+import { attemptSignal, estimateTokens, sleep, type Completion, type CompletionRequest, type Provider } from "./types.js";
 
 /**
  * Any server that speaks the OpenAI chat completions format:
@@ -11,10 +11,17 @@ export class OpenAICompatibleProvider implements Provider {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
 
-  constructor(opts: { model: string; baseUrl: string; apiKey?: string }) {
+  /** Refuse HTTP redirects. Set for local-only runs so a local server cannot bounce requests elsewhere. */
+  private readonly noRedirects: boolean;
+  /** Per-attempt timeout. */
+  private readonly timeoutMs: number;
+
+  constructor(opts: { model: string; baseUrl: string; apiKey?: string; noRedirects?: boolean; timeoutMs?: number }) {
     this.model = opts.model;
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.apiKey = opts.apiKey;
+    this.noRedirects = Boolean(opts.noRedirects);
+    this.timeoutMs = opts.timeoutMs ?? 600_000;
   }
 
   /** Newer OpenAI models reject max_tokens and want max_completion_tokens. Switched on first refusal. */
@@ -28,11 +35,11 @@ export class OpenAICompatibleProvider implements Provider {
     });
     let data: unknown;
     try {
-      data = await this.post("/chat/completions", body());
+      data = await this.post("/chat/completions", body(), req);
     } catch (err) {
       if (this.completionTokensParam || !(err instanceof SwarmError) || !err.message.includes("max_completion_tokens")) throw err;
       this.completionTokensParam = true;
-      data = await this.post("/chat/completions", body());
+      data = await this.post("/chat/completions", body(), req);
     }
     const choice = (data as { choices?: { message?: { content?: string } }[] }).choices?.[0];
     const text = choice?.message?.content ?? "";
@@ -56,22 +63,35 @@ export class OpenAICompatibleProvider implements Provider {
     return `model ${this.model} available at ${this.baseUrl}`;
   }
 
-  private async post(path: string, body: unknown): Promise<unknown> {
+  private async post(path: string, body: unknown, req?: Pick<CompletionRequest, "signal" | "onAttempt">): Promise<unknown> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
+    const signal = req?.signal;
     let lastError: unknown;
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (signal?.aborted) throw signal.reason;
+      const started = Date.now();
       let res: Response;
       try {
-        res = await fetch(this.baseUrl + path, { method: "POST", headers, body: JSON.stringify(body) });
+        res = await fetch(this.baseUrl + path, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: attemptSignal(signal, this.timeoutMs),
+          redirect: this.noRedirects ? "error" : "follow",
+        });
       } catch (err) {
+        req?.onAttempt?.({ error: (err as Error).message, ms: Date.now() - started });
+        if (signal?.aborted) throw signal.reason;
         lastError = err;
-        await sleep(500 * 2 ** attempt);
+        await sleep(500 * 2 ** attempt, signal);
         continue;
       }
+      req?.onAttempt?.({ status: res.status, ms: Date.now() - started });
       if (res.status === 429 || res.status >= 500) {
         lastError = new Error(`HTTP ${res.status}`);
-        await sleep(1000 * 2 ** attempt);
+        await res.body?.cancel().catch(() => undefined);
+        await sleep(1000 * 2 ** attempt, signal);
         continue;
       }
       if (!res.ok) {
@@ -94,12 +114,12 @@ export class OpenAICompatibleProvider implements Provider {
   }
 }
 
-export async function listModels(baseUrl: string, apiKey?: string, timeoutMs = 3000): Promise<string[]> {
+export async function listModels(baseUrl: string, apiKey?: string, timeoutMs = 3000, noRedirects = false): Promise<string[]> {
   const headers: Record<string, string> = {};
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   let res: Response;
   try {
-    res = await fetch(baseUrl.replace(/\/+$/, "") + "/models", { headers, signal: AbortSignal.timeout(timeoutMs) });
+    res = await fetch(baseUrl.replace(/\/+$/, "") + "/models", { headers, signal: AbortSignal.timeout(timeoutMs), redirect: noRedirects ? "error" : "follow" });
   } catch {
     throw new SwarmError(
       "provider",
@@ -114,6 +134,3 @@ export async function listModels(baseUrl: string, apiKey?: string, timeoutMs = 3
   return (data.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

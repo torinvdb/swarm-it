@@ -1,4 +1,5 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SwarmError } from "./errors.js";
 import { runProcess } from "./proc.js";
@@ -141,12 +142,59 @@ export function addWorkspace(baseDir: string, path: string, commit: string): Pro
   return next.then(() => undefined);
 }
 
-/** Stage everything and return the binary diff against HEAD plus the changed paths. */
-export async function collectPatch(dir: string): Promise<{ patch: string; files: string[] }> {
+/**
+ * Stage everything and return the binary diff against HEAD plus the changed paths. Paths `keep` rejects
+ * (out of scope, protected) are unstaged and left out of the patch, and listed in `excluded`.
+ */
+export async function collectPatch(dir: string, keep: (path: string) => boolean = () => true): Promise<{ patch: string; files: string[]; excluded: string[] }> {
   await git(dir, ["add", "-A"]);
-  const patch = await git(dir, ["diff", "--cached", "--binary", "HEAD"]);
-  const files = (await git(dir, ["diff", "--cached", "--name-only", "HEAD"])).split("\n").filter(Boolean);
-  return { patch, files };
+  const all = (await git(dir, ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames", "HEAD"])).split("\n").filter(Boolean);
+  const files = all.filter(keep);
+  const excluded = all.filter((f) => !keep(f));
+  if (!files.length) return { patch: "", files, excluded };
+  const patch = await git(dir, ["diff", "--cached", "--binary", "--no-renames", "HEAD", "--", ...files.map((f) => `:(literal)${f}`)]);
+  return { patch, files, excluded };
+}
+
+/** Tree hash of what a run would see for this target, made the same way as the run's base snapshot. */
+export async function snapshotTree(target: Target, excludes: string[] = DEFAULT_EXCLUDES): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "swarm-it-snap-"));
+  try {
+    await prepareBase(target, dir, excludes);
+    return (await git(dir, ["rev-parse", "HEAD^{tree}"])).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function treeOf(dir: string, rev = "HEAD"): Promise<string> {
+  return (await git(dir, ["rev-parse", `${rev}^{tree}`])).trim();
+}
+
+/**
+ * Glob match for workspace paths. `*` matches within one path part, `**` across parts, and a
+ * pattern ending in / or naming a folder matches everything under it.
+ */
+export function matchGlob(pattern: string, path: string): boolean {
+  const p = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!p) return true;
+  if (!/[*?]/.test(p)) return path === p || path.startsWith(p + "/");
+  let re = "";
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "*" && p[i + 1] === "*") {
+      re += p[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += p[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}(?:/.*)?$`).test(path);
+}
+
+/** True when `path` is inside one of the scope entries. Empty scope means anywhere. */
+export function inScope(path: string, scope: string[]): boolean {
+  return scope.length === 0 || scope.some((s) => matchGlob(s, path));
 }
 
 /** Apply a worker patch to the integration copy. Returns false on conflict and leaves the copy unchanged. */

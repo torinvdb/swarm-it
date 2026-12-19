@@ -8,6 +8,7 @@ export type ErrorCode =
   | "budget"
   | "aborted"
   | "not_found"
+  | "evidence"
   | "internal";
 
 /** An error that always carries a concrete fix for the person running the tool. */
@@ -33,7 +34,7 @@ export function asSwarmError(err: unknown): SwarmError {
   return new SwarmError(
     "internal",
     message,
-    "Run `swarm-it doctor`. If it passes, open an issue with the output of `swarm-it inspect latest --json`.",
+    "Run `swarm-it doctor`. If it passes, open an issue with the output of `swarm-it inspect <run> --json`.",
   );
 }
 

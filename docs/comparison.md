@@ -74,10 +74,14 @@ Left out: free agent-to-agent messaging. Workers never see each other's transcri
 
 ## What swarm-it does that none of them do
 
-- Decides whether to swarm. Width is capped by the subtasks that can run at once, `--workers`, the token budget and measured results from this project's past runs.
+- Decides whether to swarm. Width is capped by the subtasks that can run at once, `--workers` and the token budget. Past runs are shown as advice, never as a rule.
 - Runs agent commands in a sandbox: Docker, no network, read-only root, all capabilities dropped.
 - Keeps parallel writers on disjoint files and merges with git.
-- Checks the result with commands, then with reviewers who never see how it was made.
+- Checks the result with commands, then with reviewers who never see how it was made. A run is `met` only when every required check ran and passed; review alone gives `reviewed`.
+- Lists everything a run may reach and asks before anything starts. A project's config cannot grant itself network, host tools or telemetry.
+- Logs every MCP call that changes something before it is sent, and never sends one twice.
+- Delivers only verified work, and checks the patch against a hashed manifest first.
+- Resumes a stopped run from its last finished wave.
 - Best of N picked by checks (`--attempts`).
 - Never edits your folder until you run `apply`, which can put the result on a new branch.
 - Hands work to and from any harness over MCP or the CLI.
@@ -91,3 +95,5 @@ Left out: free agent-to-agent messaging. Workers never see each other's transcri
 | Tools generated from OpenAPI specs | Possible as an MCP server today. Native support only if asked for |
 | Memory across runs beyond stats | Runs are meant to be independent and reproducible |
 | A web UI | `swarm-it viz` writes a replay page per run. A live UI would need a server |
+| Evidence that swarming beats one agent here | Pending. The paired evaluation in [evaluation.md](evaluation.md) is set up and has a 12-task pilot; the 60-task study has not been run. Until it has, the docs claim nothing either way |
+| Per-host network allow lists | `--network` is all or nothing |

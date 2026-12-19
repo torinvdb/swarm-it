@@ -36,11 +36,12 @@ test("a small token budget caps width", () => {
   assert.equal(tiny.mode, "single");
 });
 
-test("measured history overrides the rule", () => {
+test("measured history is advice and never changes the route", () => {
   const plan = decide(["a", "b", "c"].map((id) => sub(id)), budget, { width: 2, detail: "past runs" });
-  assert.equal(plan.width, 2);
-  assert.equal(plan.widthBasis, "measured");
-  assert.equal(decide(["a", "b"].map((id) => sub(id)), budget, { width: 1, detail: "x" }).mode, "single");
+  assert.equal(plan.width, 3);
+  assert.equal(plan.widthBasis, "rule");
+  assert.match(plan.reason, /History \(advice only\): past runs/);
+  assert.equal(decide(["a", "b"].map((id) => sub(id)), budget, { width: 1, detail: "x" }).mode, "swarm");
 });
 
 test("writers with overlapping scopes go to separate waves", () => {
@@ -67,15 +68,19 @@ test("cycles fall back to one agent", () => {
   assert.match(plan.reason, /cycle/);
 });
 
-test("parseSubtasks cleans model output", () => {
+test("parseSubtasks cleans types but rejects ambiguous ids and dangling dependencies", () => {
   const subs = parseSubtasks({
     subtasks: [
-      { id: "s1", title: "A", instructions: "do a", mode: "write", scope: ["src", 3], depends_on: ["nope", "s1"] },
-      { id: "s1", title: "B", instructions: "do b", mode: "other" },
+      { id: "s1", title: "A", instructions: "do a", mode: "write", scope: ["src", 3] },
+      { id: "s2", title: "B", instructions: "do b", mode: "other", depends_on: ["s1"] },
     ],
   });
   assert.deepEqual(subs[0].scope, ["src"]);
-  assert.deepEqual(subs[0].dependsOn, []);
-  assert.equal(subs[1].id, "s1x");
   assert.equal(subs[1].mode, "read");
+  assert.deepEqual(subs[1].dependsOn, ["s1"]);
+  const two = (a: object, b: object) => ({ subtasks: [{ title: "A", instructions: "a", ...a }, { title: "B", instructions: "b", ...b }] });
+  assert.throws(() => parseSubtasks(two({ id: "s1" }, { id: "S1" })), /duplicate subtask id/);
+  assert.throws(() => parseSubtasks(two({ id: "s1" }, { id: "s2", depends_on: ["nope"] })), /unknown subtask "nope"/);
+  assert.throws(() => parseSubtasks(two({ id: "s1", depends_on: ["s1"] }, { id: "s2" })), /depends on itself/);
+  assert.throws(() => parseSubtasks(two({ id: "a b" }, { id: "s2" })), /letters, digits/);
 });

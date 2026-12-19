@@ -16,6 +16,9 @@ export interface ToolContext {
   onExec?: (command: string, exitCode: number) => void;
   /** Extension tools this agent may call, by name. */
   extra?: Map<string, AgentTool>;
+  /** Read subtasks: commands see /work read-only with a scratch folder. */
+  readOnly?: boolean;
+  signal?: AbortSignal;
 }
 
 export type Action = { tool: string } & Record<string, unknown>;
@@ -41,7 +44,7 @@ export async function runTool(ctx: ToolContext, action: Action): Promise<string>
       const tool = ctx.extra?.get(action.tool);
       if (!tool) throw new ToolError(`Unknown tool "${action.tool}".`);
       try {
-        return await tool.call(action, { root: ctx.root, sandbox: ctx.sandbox, timeoutSec: ctx.commandTimeout });
+        return await tool.call(action, { root: ctx.root, sandbox: ctx.sandbox, timeoutSec: ctx.commandTimeout, readOnly: ctx.readOnly, signal: ctx.signal });
       } catch (err) {
         throw new ToolError(err instanceof Error ? err.message : String(err));
       }
@@ -181,7 +184,7 @@ function edit(ctx: ToolContext, path: string, oldText: string, newText: string):
 
 async function run(ctx: ToolContext, command: string): Promise<string> {
   if (!ctx.sandbox.canExec) throw new ToolError("Commands are disabled: no sandbox is available.");
-  const res = await ctx.sandbox.exec(ctx.root, command, ctx.commandTimeout);
+  const res = await ctx.sandbox.exec(ctx.root, command, ctx.commandTimeout, { readOnly: ctx.readOnly, signal: ctx.signal });
   ctx.onExec?.(command, res.exitCode);
   const status = res.timedOut ? `timed out after ${ctx.commandTimeout}s` : `exit ${res.exitCode}`;
   return `${status}\n${tail(res.output, MAX_RESULT_CHARS - 100)}`;

@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "no
 import { fileURLToPath } from "node:url";
 import { SwarmError } from "./errors.js";
 import { runProcess } from "./proc.js";
-import { newRunId, readJson, RunLog } from "./runlog.js";
+import { newRunId, readJson, RunLog, writeAtomic } from "./runlog.js";
 import type { RunReport } from "./run.js";
 
 export type RunState = "running" | "done" | "cancelled" | "crashed";
@@ -23,6 +23,10 @@ export interface RunStatusInfo {
   pid?: number;
   /** Last lines of the background process stderr, when it crashed. */
   error?: string;
+  /** A cancel was asked for. */
+  cancelRequested?: boolean;
+  /** Containers of this run may still exist; remove them with the command in `error`. */
+  cleanupRequired?: boolean;
 }
 
 /**
@@ -78,8 +82,14 @@ export function runStatus(run: RunLog): RunStatusInfo {
     info.tokens = report.tokens.total;
     return info;
   }
-  if (events.some((e) => e.type === "cancelled")) {
+  info.cancelRequested = existsSync(run.path("cancel-request.json"));
+  const cancelled = events.find((e) => e.type === "cancelled");
+  if (cancelled) {
     info.state = "cancelled";
+    if (cancelled.cleanup_required) {
+      info.cleanupRequired = true;
+      info.error = `Containers may remain. Remove them with: docker rm -f $(docker ps -aq --filter label=swarm-it.run=${run.id})`;
+    }
     return info;
   }
   if (pid !== undefined && !alive(pid)) {
@@ -99,26 +109,74 @@ export async function waitFor(run: RunLog, timeoutSec: number, intervalMs = 1000
   }
 }
 
-/** Stop a background run and remove its sandbox containers. */
-export async function cancelRun(run: RunLog): Promise<RunStatusInfo> {
+/**
+ * Cancel a background run. The request is written first, so the run stops admitting work even if the
+ * signal is lost. The signal only goes to the process if it is still the swarm-it run with this id
+ * (a reused pid is left alone). The run then records one terminal outcome itself; if it is gone
+ * without one, cancel records it. Containers labelled with the run id are removed, and when that cannot
+ * be confirmed the result says cleanupRequired.
+ */
+export async function cancelRun(run: RunLog, opts: { graceMs?: number } = {}): Promise<RunStatusInfo> {
   const before = runStatus(run);
   if (before.state !== "running") return before;
-  if (before.pid !== undefined) {
+  const requestFile = run.path("cancel-request.json");
+  const first = !existsSync(requestFile);
+  if (first) writeAtomic(requestFile, JSON.stringify({ at: new Date().toISOString(), by: process.pid }) + "\n");
+  const pid = before.pid;
+  const ours = pid !== undefined && alive(pid) && (await isRunProcess(pid, run.id));
+  if (ours && first) signal(pid, "SIGTERM");
+
+  const deadline = Date.now() + (opts.graceMs ?? 20_000);
+  while (ours && alive(pid!) && !finished(run) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+  if (ours && alive(pid!) && !finished(run) && (await isRunProcess(pid!, run.id))) {
+    signal(pid!, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  const cleanup = await removeContainers(run.id);
+  if (!finished(run) && !readEvents(run).some((e) => e.type === "cancelled")) {
+    run.event("cancelled", { containers: cleanup.removed, cleanup_required: cleanup.uncertain });
+  }
+  const info = runStatus(run);
+  if (cleanup.uncertain) {
+    info.cleanupRequired = true;
+    info.error = `Could not confirm container cleanup. Run: docker rm -f $(docker ps -aq --filter label=swarm-it.run=${run.id})`;
+  }
+  return info;
+}
+
+function finished(run: RunLog): boolean {
+  return readEvents(run).some((e) => e.type === "finish");
+}
+
+function signal(pid: number, sig: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, sig);
+  } catch {
     try {
-      process.kill(-before.pid, "SIGTERM");
+      process.kill(pid, sig);
     } catch {
-      try {
-        process.kill(before.pid, "SIGTERM");
-      } catch {
-        // already gone
-      }
+      // already gone
     }
   }
-  const ids = await runProcess("docker", ["ps", "-q", "--filter", `label=swarm-it.run=${run.id}`], { timeoutMs: 15_000 }).catch(() => undefined);
-  const containers = ids && ids.code === 0 ? ids.stdout.split("\n").filter(Boolean) : [];
-  if (containers.length) await runProcess("docker", ["rm", "-f", ...containers], { timeoutMs: 30_000 }).catch(() => undefined);
-  run.event("cancelled", { containers: containers.length });
-  return runStatus(run);
+}
+
+/** True only when `pid` is a node process running swarm-it with this run id on its command line. */
+export async function isRunProcess(pid: number, runId: string): Promise<boolean> {
+  if (process.platform === "win32") return false;
+  const res = await runProcess("ps", ["-o", "args=", "-p", String(pid)], { timeoutMs: 5000 }).catch(() => undefined);
+  return Boolean(res && res.code === 0 && res.stdout.includes(runId) && res.stdout.includes("cli.js"));
+}
+
+async function removeContainers(runId: string): Promise<{ removed: number; uncertain: boolean }> {
+  const list = await runProcess("docker", ["ps", "-aq", "--filter", `label=swarm-it.run=${runId}`], { timeoutMs: 15_000 }).catch(() => undefined);
+  if (!list || list.code === 127) return { removed: 0, uncertain: false }; // no docker: nothing could have run in it
+  if (list.code !== 0) return { removed: 0, uncertain: true };
+  const ids = list.stdout.split("\n").filter(Boolean);
+  if (!ids.length) return { removed: 0, uncertain: false };
+  const rm = await runProcess("docker", ["rm", "-f", ...ids], { timeoutMs: 30_000 }).catch(() => undefined);
+  const again = await runProcess("docker", ["ps", "-aq", "--filter", `label=swarm-it.run=${runId}`], { timeoutMs: 15_000 }).catch(() => undefined);
+  return { removed: ids.length, uncertain: !rm || rm.code !== 0 || !again || again.code !== 0 || again.stdout.trim() !== "" };
 }
 
 function readEvents(run: RunLog): Record<string, unknown>[] {

@@ -1,0 +1,221 @@
+{
+  "format": "swarm-it.bench/1",
+  "note": "Pilot set: checks the runner, supports no claim. The preregistered study needs 60 tasks (docs/evaluation.md).",
+  "tasks": [
+    {
+      "id": "slug",
+      "kind": "single-file bug",
+      "task": "Fix slug() so its tests pass.",
+      "files": {
+        "src/slug.js": "export function slug(s) {\n  return s.toLowerCase().replace(' ', '-');\n}\n",
+        "test/slug.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { slug } from '../src/slug.js';\ntest('slug', () => {\n  assert.equal(slug('Hello Big World'), 'hello-big-world');\n  assert.equal(slug('  Trim  me '), 'trim-me');\n});\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/slug.test.js pass",
+          "command": "node --test test/slug.test.js"
+        }
+      ]
+    },
+    {
+      "id": "range",
+      "kind": "single-file bug",
+      "task": "Fix range() so its tests pass.",
+      "files": {
+        "src/range.js": "export function range(a, b) {\n  const out = [];\n  for (let i = a; i <= b; i++) out.push(i);\n  return out;\n}\n",
+        "test/range.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { range } from '../src/range.js';\ntest('range is end-exclusive', () => {\n  assert.deepEqual(range(0, 3), [0, 1, 2]);\n  assert.deepEqual(range(2, 2), []);\n});\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/range.test.js pass",
+          "command": "node --test test/range.test.js"
+        }
+      ]
+    },
+    {
+      "id": "money",
+      "kind": "single-file bug",
+      "task": "Make formatCents() round correctly so its tests pass.",
+      "files": {
+        "src/money.js": "export function formatCents(c) {\n  return '$' + (c / 100);\n}\n",
+        "test/money.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { formatCents } from '../src/money.js';\ntest('two decimals', () => {\n  assert.equal(formatCents(1050), '$10.50');\n  assert.equal(formatCents(5), '$0.05');\n  assert.equal(formatCents(-125), '-$1.25');\n});\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/money.test.js pass",
+          "command": "node --test test/money.test.js"
+        }
+      ]
+    },
+    {
+      "id": "csv",
+      "kind": "single-file feature",
+      "task": "Make parseCsvLine() handle quoted fields with commas and escaped quotes.",
+      "files": {
+        "src/csv.js": "export function parseCsvLine(line) {\n  return line.split(',');\n}\n",
+        "test/csv.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { parseCsvLine } from '../src/csv.js';\ntest('quotes', () => {\n  assert.deepEqual(parseCsvLine('a,\"b,c\",d'), ['a', 'b,c', 'd']);\n  assert.deepEqual(parseCsvLine('\"say \"\"hi\"\"\",x'), ['say \"hi\"', 'x']);\n  assert.deepEqual(parseCsvLine(''), ['']);\n});\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/csv.test.js pass",
+          "command": "node --test test/csv.test.js"
+        }
+      ]
+    },
+    {
+      "id": "two-modules",
+      "kind": "independent multi-file",
+      "task": "Fix both clamp() and pad() so their tests pass.",
+      "files": {
+        "src/clamp.js": "export function clamp(x, lo, hi) {\n  return Math.max(hi, Math.min(lo, x));\n}\n",
+        "src/pad.js": "export function pad(s, n) {\n  return s + ' '.repeat(n);\n}\n",
+        "test/clamp.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { clamp } from '../src/clamp.js';\ntest('clamp', () => { assert.equal(clamp(5, 0, 3), 3); assert.equal(clamp(-1, 0, 3), 0); assert.equal(clamp(2, 0, 3), 2); });\n",
+        "test/pad.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { pad } from '../src/pad.js';\ntest('pad to width', () => { assert.equal(pad('ab', 4), 'ab  '); assert.equal(pad('abcd', 2), 'abcd'); });\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/clamp.test.js pass",
+          "command": "node --test test/clamp.test.js"
+        },
+        {
+          "id": "c2",
+          "description": "tests in test/pad.test.js pass",
+          "command": "node --test test/pad.test.js"
+        }
+      ]
+    },
+    {
+      "id": "three-modules",
+      "kind": "independent multi-file",
+      "task": "Fix capitalize(), sum() and unique() so all tests pass.",
+      "files": {
+        "src/capitalize.js": "export const capitalize = (s) => s.toUpperCase();\n",
+        "src/sum.js": "export const sum = (xs) => xs.reduce((a, b) => a + b);\n",
+        "src/unique.js": "export const unique = (xs) => xs.filter((x, i) => xs.indexOf(x) !== i);\n",
+        "test/all.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { capitalize } from '../src/capitalize.js';\nimport { sum } from '../src/sum.js';\nimport { unique } from '../src/unique.js';\ntest('capitalize', () => assert.equal(capitalize('hello world'), 'Hello world'));\ntest('sum', () => { assert.equal(sum([]), 0); assert.equal(sum([1, 2, 3]), 6); });\ntest('unique', () => assert.deepEqual(unique([1, 2, 1, 3, 2]), [1, 2, 3]));\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/all.test.js pass",
+          "command": "node --test test/all.test.js"
+        }
+      ]
+    },
+    {
+      "id": "api-and-docs",
+      "kind": "independent multi-file",
+      "task": "Add a greet(name) function exported from src/greet.js returning 'Hello, <name>!', and document it in README.md under a 'greet' heading.",
+      "files": {
+        "README.md": "# lib\n",
+        "test/greet.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { readFileSync } from 'node:fs';\nimport { greet } from '../src/greet.js';\ntest('greet', () => assert.equal(greet('Ada'), 'Hello, Ada!'));\ntest('documented', () => assert.match(readFileSync('README.md', 'utf8'), /#+ greet/i));\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/greet.test.js pass",
+          "command": "node --test test/greet.test.js"
+        }
+      ]
+    },
+    {
+      "id": "rename",
+      "kind": "cross-file refactor",
+      "task": "Rename the function getUsr to getUser everywhere. Keep behavior the same.",
+      "files": {
+        "src/users.js": "export function getUsr(id) {\n  return { id, name: 'u' + id };\n}\n",
+        "src/report.js": "import { getUsr } from './users.js';\nexport const label = (id) => getUsr(id).name;\n",
+        "test/users.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport * as users from '../src/users.js';\nimport { label } from '../src/report.js';\ntest('renamed', () => { assert.equal(typeof users.getUser, 'function'); assert.equal(users.getUsr, undefined); assert.equal(label(2), 'u2'); });\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/users.test.js pass",
+          "command": "node --test test/users.test.js"
+        }
+      ]
+    },
+    {
+      "id": "chain",
+      "kind": "dependent multi-file",
+      "task": "Add parseDuration('1h30m') returning seconds in src/duration.js, then use it in src/timeout.js so timeoutSeconds('2m') returns 120.",
+      "files": {
+        "src/timeout.js": "export function timeoutSeconds(s) {\n  return Number(s);\n}\n",
+        "test/duration.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { parseDuration } from '../src/duration.js';\nimport { timeoutSeconds } from '../src/timeout.js';\ntest('parse', () => { assert.equal(parseDuration('1h30m'), 5400); assert.equal(parseDuration('45s'), 45); });\ntest('uses it', () => assert.equal(timeoutSeconds('2m'), 120));\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/duration.test.js pass",
+          "command": "node --test test/duration.test.js"
+        }
+      ]
+    },
+    {
+      "id": "validate",
+      "kind": "single-file feature",
+      "task": "Make isEmail() reject addresses without a dot in the domain and with spaces.",
+      "files": {
+        "src/email.js": "export const isEmail = (s) => s.includes('@');\n",
+        "test/email.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { isEmail } from '../src/email.js';\ntest('email', () => { assert.ok(isEmail('a@b.co')); assert.ok(!isEmail('a@b')); assert.ok(!isEmail('a b@c.de')); assert.ok(!isEmail('@c.de')); });\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/email.test.js pass",
+          "command": "node --test test/email.test.js"
+        }
+      ]
+    },
+    {
+      "id": "lru",
+      "kind": "single-file feature",
+      "task": "Implement the LRU cache in src/lru.js so its tests pass.",
+      "files": {
+        "src/lru.js": "export class LRU {\n  constructor(max) {\n    this.max = max;\n  }\n  get(k) {}\n  set(k, v) {}\n}\n",
+        "test/lru.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { LRU } from '../src/lru.js';\ntest('evicts least recently used', () => { const c = new LRU(2); c.set('a', 1); c.set('b', 2); c.get('a'); c.set('c', 3); assert.equal(c.get('b'), undefined); assert.equal(c.get('a'), 1); assert.equal(c.get('c'), 3); });\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/lru.test.js pass",
+          "command": "node --test test/lru.test.js"
+        }
+      ]
+    },
+    {
+      "id": "survey",
+      "kind": "read-only answer",
+      "task": "List every exported function in src/ and say in one line what each does. Write the list to NOTES.md.",
+      "files": {
+        "src/a.js": "export const double = (x) => x * 2;\n",
+        "src/b.js": "export function shout(s) {\n  return s.toUpperCase() + '!';\n}\n",
+        "test/notes.test.js": "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { readFileSync } from 'node:fs';\ntest('notes name both', () => { const t = readFileSync('NOTES.md', 'utf8'); assert.match(t, /double/); assert.match(t, /shout/); });\n",
+        "package.json": "{ \"type\": \"module\", \"private\": true }\n"
+      },
+      "checks": [
+        {
+          "id": "c1",
+          "description": "tests in test/notes.test.js pass",
+          "command": "node --test test/notes.test.js"
+        }
+      ]
+    }
+  ]
+}
