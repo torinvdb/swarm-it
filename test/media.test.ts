@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { decide, hero, pipeline, sandbox } from "../scripts/media.js";
+import { RunLog } from "../src/runlog.js";
+import { writeReplay } from "../src/viz.js";
+import { tempDir } from "./helpers.js";
+
+test("diagrams are deterministic, animated, and free of scripts", () => {
+  for (const make of [hero, pipeline, decide, sandbox]) {
+    const a = make();
+    assert.equal(a, make(), "same output every time");
+    assert.match(a, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
+    assert.match(a, /<animate/);
+    assert.doesNotMatch(a, /<script|href="http|NaN|undefined/);
+    assert.equal((a.match(/<svg/g) ?? []).length, 1);
+  }
+});
+
+test("viz embeds a slim report without paths and escapes markup", () => {
+  const log = new RunLog(tempDir());
+  log.writeJson("report.json", {
+    ask: "close </script> tag",
+    status: "met",
+    reason: "ok",
+    targetPath: "/private/path",
+    tokens: { input: 1, output: 1, total: 2, estimated: false, budget: 10 },
+    rounds: [
+      {
+        round: 1,
+        plan: { mode: "single", width: 1, reason: "r", subtasks: [] },
+        workers: [{ id: "r1-main", subtask: "main", status: "done", steps: 2, files: ["secret/file.ts"], summary: "s" }],
+        conflicts: [],
+        checks: [{ id: "c1", status: "pass", output: "" }],
+        review: { verdict: "pass", adjudicated: false, faults: [], reviewers: ["r1.1"] },
+        met: true,
+      },
+    ],
+  });
+  const html = readFileSync(writeReplay(log), "utf8");
+  assert.match(html, /window\.SWARM_RUN = /);
+  assert.doesNotMatch(html, /<\/script> tag/);
+  assert.doesNotMatch(html, /private\/path|secret\/file/);
+});
