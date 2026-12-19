@@ -139,7 +139,7 @@ export function hero(): string {
   // Title: a blurred copy behind for the glow, a crisp copy on top for reading.
   const title = `<text x="${vx}" y="96" text-anchor="middle" font-size="78" font-weight="800" letter-spacing="12" fill="${C.cyan}" filter="url(#bigglow)" opacity="0.55">SWARM-IT</text>
 <text x="${vx}" y="96" text-anchor="middle" font-size="78" font-weight="800" letter-spacing="12" fill="${C.text}">SWARM-IT</text>
-${plate(vx, 146, "One agent or a sandboxed swarm. The task decides.", 20, C.text, { weight: 500, border: C.cyan })}`;
+${plate(vx, 146, "Single or multi-agent sandboxed swarms for efficient task execution.", 20, C.text, { weight: 500, border: C.cyan })}`;
 
   return svg(
     w,
@@ -152,6 +152,44 @@ ${cycles.join("\n")}
 ${title}`,
     extra,
   );
+}
+
+// ---------- overview ----------
+
+/** One row for the top of the README: what goes in, what happens, what comes out. */
+export function overview(): string {
+  const w = 1200;
+  const h = 170;
+  const D = 6;
+  const y = 85;
+  const steps: [string, string, string][] = [
+    ["TASK", "your ask", C.text],
+    ["PLAN", "1 or N agents", C.magenta],
+    ["RUN", "sandboxed", C.green],
+    ["CHECK", "tests + review", C.gold],
+    ["BRANCH", "ready to merge", C.cyan],
+  ];
+  const bw = 180;
+  const gap = (w - 40 - steps.length * bw) / (steps.length - 1);
+  const xs = steps.map((_, i) => 20 + i * (bw + gap));
+  const parts: string[] = [];
+  for (let i = 0; i < steps.length - 1; i++) {
+    const x1 = xs[i] + bw;
+    const x2 = xs[i + 1];
+    const d = `M ${f(x1)} ${y} L ${f(x2)} ${y}`;
+    parts.push(wire(d, C.cyan));
+    parts.push(`<path d="M ${f(x2 - 10)} ${y - 7} L ${f(x2)} ${y} L ${f(x2 - 10)} ${y + 7}" fill="none" stroke="${C.cyan}" stroke-opacity="0.8" stroke-width="2.5"/>`);
+    parts.push(packet(d, steps[i + 1][2], i * 1.0, 0.7, D));
+  }
+  steps.forEach(([label, sub, color], i) => parts.push(box({ id: label, x: xs[i], y: y - 36, w: bw, h: 72, label, sub, color }, i * 1.0 + 0.7, D)));
+  // RUN shows its agents as three small lanes.
+  const run = xs[2];
+  parts.push(
+    [0, 1, 2]
+      .map((k) => `<rect x="${f(run + 40 + k * 36)}" y="${y + 40}" width="28" height="6" rx="3" fill="${C.green}" opacity="0.25"><animate attributeName="opacity" values="0.25;1;0.25" dur="1.2s" begin="${f(k * 0.2)}s" repeatCount="indefinite"/></rect>`)
+      .join(""),
+  );
+  return svg(w, h, `${flatGrid(w, h)}\n${parts.join("\n")}`);
 }
 
 // ---------- pipeline ----------
@@ -354,7 +392,7 @@ ${plate(x2, y - 34, label, 17, C.red, { border: C.red })}
 
 function main(): void {
   mkdirSync(OUT, { recursive: true });
-  const files: Record<string, string> = { "hero.svg": hero(), "pipeline.svg": pipeline(), "decide.svg": decide(), "sandbox.svg": sandbox() };
+  const files: Record<string, string> = { "hero.svg": hero(), "overview.svg": overview(), "pipeline.svg": pipeline(), "decide.svg": decide(), "sandbox.svg": sandbox() };
   for (const [name, content] of Object.entries(files)) writeFileSync(join(OUT, name), content);
   // The replay page ships in the package (assets/) and is published with the docs (docs/demo/).
   mkdirSync(join(ROOT, "docs", "demo"), { recursive: true });
