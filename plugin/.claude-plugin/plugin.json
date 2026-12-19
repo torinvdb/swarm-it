@@ -1,6 +1,6 @@
 {
   "name": "swarm-it",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Hand a task to one agent or a sandboxed swarm, then merge the result back on a branch.",
   "author": {
     "name": "torinvdb",
