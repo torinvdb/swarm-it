@@ -11,57 +11,48 @@ Runs never change the target folder. They work on a copy and produce a patch. On
 
 ## Install for a harness
 
-Install once, so the MCP server starts fast. Running `npx github:...` builds on its first start, which can take longer than a harness waits.
+The one-line setups are in the [README](../README.md#add-to-your-agent). They start the server with `npx -y swarm-it mcp`, which fetches the package on first use. For a faster start, install it once and use `swarm-it mcp` as the command instead:
 
 ```sh
-npm install -g github:torinvdb/swarm-it
+npm install -g swarm-it
 swarm-it doctor
 ```
 
 ### Claude Code
 
 ```sh
-claude mcp add swarm-it -- swarm-it mcp
+/plugin install swarm-it --marketplace torinvdb/swarm-it    # MCP server plus a skill
+claude mcp add swarm-it -- npx -y swarm-it mcp              # MCP server only
 ```
 
-Or commit a `.mcp.json` at the repo root so the whole team gets it:
+Or commit a `.mcp.json` at the repo root so everyone on the project gets it:
 
 ```json
-{
-  "mcpServers": {
-    "swarm-it": { "command": "swarm-it", "args": ["mcp"] }
-  }
-}
+{ "mcpServers": { "swarm-it": { "command": "npx", "args": ["-y", "swarm-it", "mcp"] } } }
 ```
 
 ### Codex
 
 ```sh
-codex mcp add swarm-it -- swarm-it mcp
+codex mcp add swarm-it -- npx -y swarm-it mcp
 ```
 
-Or in `~/.codex/config.toml`:
+Codex waits 60 seconds for a tool call by default. `swarm_status` waits up to 50, so the default is enough. To set it, or to pass a key through, edit `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.swarm-it]
-command = "swarm-it"
-args = ["mcp"]
+command = "npx"
+args = ["-y", "swarm-it", "mcp"]
 env_vars = ["ANTHROPIC_API_KEY"]
 tool_timeout_sec = 120
 ```
 
-`tool_timeout_sec` must be above 50, the longest `swarm_status` wait.
-
 ### Cursor
 
-`.cursor/mcp.json`:
+`.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project:
 
 ```json
-{
-  "mcpServers": {
-    "swarm-it": { "command": "swarm-it", "args": ["mcp"] }
-  }
-}
+{ "mcpServers": { "swarm-it": { "command": "npx", "args": ["-y", "swarm-it", "mcp"] } } }
 ```
 
 ### Local only

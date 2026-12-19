@@ -42,3 +42,17 @@ test("viz embeds a slim report without paths and escapes markup", () => {
   assert.doesNotMatch(html, /<\/script> tag/);
   assert.doesNotMatch(html, /private\/path|secret\/file/);
 });
+
+test("package, server.json and plugin versions match", () => {
+  const root = new URL("../../", import.meta.url);
+  const read = (p: string) => JSON.parse(readFileSync(new URL(p, root), "utf8"));
+  const pkg = read("package.json");
+  const server = read("server.json");
+  const plugin = read("plugin/.claude-plugin/plugin.json");
+  assert.equal(server.name, pkg.mcpName);
+  assert.equal(server.version, pkg.version);
+  assert.equal(server.packages[0].identifier, pkg.name);
+  assert.equal(server.packages[0].version, pkg.version);
+  assert.equal(plugin.version, pkg.version);
+  assert.deepEqual(plugin.mcpServers["swarm-it"].args, ["-y", pkg.name, "mcp"]);
+});

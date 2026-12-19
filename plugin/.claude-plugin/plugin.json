@@ -1,0 +1,16 @@
+{
+  "name": "swarm-it",
+  "version": "0.1.0",
+  "description": "Hand a task to one agent or a sandboxed swarm, then merge the result back on a branch.",
+  "author": { "name": "torinvdb", "url": "https://github.com/torinvdb" },
+  "homepage": "https://github.com/torinvdb/swarm-it",
+  "repository": "https://github.com/torinvdb/swarm-it",
+  "license": "MIT",
+  "keywords": ["swarm", "multi-agent", "sandbox", "delegation"],
+  "mcpServers": {
+    "swarm-it": {
+      "command": "npx",
+      "args": ["-y", "swarm-it", "mcp"]
+    }
+  }
+}
