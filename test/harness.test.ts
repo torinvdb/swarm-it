@@ -19,6 +19,10 @@ function gitRepo(files: Record<string, string>): string {
   writeTree(dir, files);
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir });
   git("init", "--quiet", "-b", "main");
+  // Repo-local identity: CI runners have no global git config, and apply --branch commits with the repo's config.
+  git("config", "user.name", "t");
+  git("config", "user.email", "t@example.com");
+  git("config", "commit.gpgsign", "false");
   git("add", "-A");
   git("commit", "--quiet", "-m", "init");
   return dir;
